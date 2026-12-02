@@ -409,16 +409,24 @@ def _endpoint_root(base_url: str) -> str:
     return root[:-3] if root.endswith("/v1") else root
 
 
-def _rows_from_payload(payload) -> list:
+def _rows_from_payload(payload) -> list | None:
+    """Return API rows, or None when the payload has no recognized model list.
+
+    An explicit empty list (or null list) is an authoritative empty snapshot;
+    it must not be confused with an unrecognized response or a failed query.
+    """
     if isinstance(payload, list):
         return payload
     if not isinstance(payload, dict):
-        return []
+        return None
     for key in ("models", "data"):
-        rows = payload.get(key)
-        if isinstance(rows, list):
-            return rows
-    return []
+        if key in payload:
+            rows = payload[key]
+            if rows is None:
+                return []
+            if isinstance(rows, list):
+                return rows
+    return None
 
 
 def _normalize_model(row) -> dict | None:
@@ -445,7 +453,7 @@ def _normalize_model(row) -> dict | None:
     return entry
 
 
-def discover_models(base_url: str, api_key: str | None = None) -> tuple[list[dict], str]:
+def discover_models(base_url: str, api_key: str | None = None) -> tuple[list[dict], str | None]:
     """Query an endpoint the way its own API exposes models.
 
     Tries the native paths first (LM Studio ``/api/v1/models``, Ollama
@@ -469,16 +477,22 @@ def discover_models(base_url: str, api_key: str | None = None) -> tuple[list[dic
         except (OSError, ValueError, urllib.error.HTTPError, urllib.error.URLError) as exc:
             errors.append(f"{url} ({exc})")
             continue
+        rows = _rows_from_payload(payload)
+        if rows is None:
+            errors.append(f"{url} (response has no recognized model list)")
+            continue
         models = []
         seen = set()
-        for row in _rows_from_payload(payload):
+        for row in rows:
             entry = _normalize_model(row)
             if entry and entry["id"] not in seen:
                 seen.add(entry["id"])
                 models.append(entry)
-        if models:
-            return models, url
-    return [], "; ".join(errors) if errors else "no models"
+        # The first successfully parsed API response is the authoritative
+        # snapshot, including an empty list. Do not fall through to another
+        # endpoint shape and accidentally preserve stale models.
+        return models, url
+    return [], None
 
 
 def check_health(base_url: str, api_key: str | None = None) -> str | None:
@@ -577,8 +591,8 @@ def main() -> None:
             health = check_health(base_url, api_key)
             print(f"health {name}: {health or 'unreachable'}")
         models, source = discover_models(base_url, api_key)
-        if not models:
-            print(f"skip {name}: no models ({source})", file=sys.stderr)
+        if source is None:
+            print(f"skip {name}: no valid model-list response ({base_url})", file=sys.stderr)
             continue
         discovered[name] = (base_url, models)
         print(f"found {len(models)} model(s) on {name} via {source}:")
@@ -593,7 +607,7 @@ def main() -> None:
             print(f"  - {model['id']}{suffix}")
 
     if not discovered:
-        print("No endpoints returned models; no servers started and configs unchanged.", file=sys.stderr)
+        print("No endpoints returned a valid model list; no servers started and configs unchanged.", file=sys.stderr)
         sys.exit(0 if args.list else 1)
 
     if args.list:

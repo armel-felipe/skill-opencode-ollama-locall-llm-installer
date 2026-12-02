@@ -33,15 +33,19 @@ The bundled script `scripts/sync_ollama_models.py`:
    `/api/v1/models`, llama.cpp router `/models` — and falls back to the
    OpenAI-compatible `/v1/models`. Collects non-embedding IDs.
 3. For llama.cpp endpoints, probes `GET /health` first and reports the status.
-4. Skips unreachable endpoints and any endpoint with no models. **Never start
-   a server, load a model, or pull a model to make an endpoint respond.**
+4. Skips unreachable endpoints and endpoints without a valid model-list response.
+   A valid empty API list is authoritative and removes all models from that
+   queried provider. **Never start a server, load a model, or pull a model to
+   make an endpoint respond.**
 5. Locates `~/.config/opencode/opencode.json` or `.jsonc`, parses JSONC, and
-   updates only the provider sections for endpoints that returned models.
+   replaces each queried provider's model keys with exactly the IDs returned by
+   its API, preserving metadata only for IDs that remain installed. Providers
+   not queried are left untouched.
 6. If `~/.pi/agent/models.json` exists, updates the matching endpoint providers
    there as well; the file is never created if absent. Existing settings for
    models that remain available are preserved.
-7. If all endpoints fail or return no models, exits without writing either
-   config.
+7. If every endpoint fails or returns an unrecognized response, exits without
+   writing either config. A valid empty list still writes the empty snapshot.
 
 ## Running it
 
@@ -65,7 +69,7 @@ it was installed:
 
 - Global (skills.sh / `npx skills add`): `~/.agents/skills/locall-llm-installer/`
 - Global (manual): `~/.config/opencode/skills/locall-llm-installer/`
-- Project: `.opencode/skills/locall-llm-installer/`
+- Project: `.agents/skills/locall-llm-installer/`
 
 So, for example, on macOS:
 
@@ -79,10 +83,11 @@ and on Windows (PowerShell):
 python "$env:USERPROFILE\.agents\skills\locall-llm-installer\scripts\sync_ollama_models.py"
 ```
 
-The script prints each endpoint's discovered IDs and updated config paths. An
-empty `/v1/models` response (including `{"data": null}`) or an unavailable
-endpoint is skipped without attempting to start anything. If all endpoints
-are empty/unavailable, it leaves OpenCode and pi-agent configs untouched.
+The script prints each endpoint's discovered IDs and updated config paths. A
+valid empty model list (including `{"data": []}` or `{"data": null}`) clears
+models from that queried provider. Unavailable endpoints and invalid responses
+are skipped without deleting existing models. Providers not queried remain
+untouched; no server is started.
 
 ## llama.cpp server (remote, e.g. over Tailscale)
 
@@ -121,6 +126,5 @@ machine. No path changes are needed — the script resolves everything from
 ## After syncing
 
 Tell the user to restart OpenCode (or run `/models`) and restart pi-agent to
-reload the updated model lists. If an endpoint has no models, do not start it;
-ask its owner to enable the server or load/download models only if they want
-that endpoint to become available.
+reload the updated model lists. A valid empty response clears that queried
+provider; an unavailable endpoint leaves its current config untouched.

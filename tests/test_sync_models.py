@@ -98,6 +98,34 @@ class GlobalSyncModelsTests(unittest.TestCase):
         self.assertTrue(sync_models._looks_like_llamacpp("remote", "http://host:18080"))
         self.assertFalse(sync_models._looks_like_llamacpp("mac-ollama", "http://host:11434"))
 
+    def test_empty_api_list_is_authoritative_snapshot(self):
+        base_url = self.serve({"/api/v1/models": (200, {"models": []})})
+        models, source = sync_models.discover_models(base_url)
+        self.assertEqual(models, [])
+        self.assertEqual(source, f"{base_url}/api/v1/models")
+
+    def test_opencode_sync_removes_models_missing_from_api_snapshot(self):
+        config = {"provider": {"local": {"models": {
+            "still-installed": {"name": "Custom name", "limit": {"context": 8192}},
+            "physically-deleted": {"name": "Deleted model", "limit": {"context": 4096}},
+        }}}}
+        sync_models.update_opencode_provider(
+            config, "local", [{"id": "still-installed"}, {"id": "new-model"}]
+        )
+        models = config["provider"]["local"]["models"]
+        self.assertEqual(set(models), {"still-installed", "new-model"})
+        self.assertEqual(models["still-installed"]["name"], "Custom name")
+        self.assertEqual(models["new-model"]["name"], "new-model")
+
+    def test_empty_snapshot_clears_only_queried_provider_models(self):
+        config = {"provider": {
+            "queried": {"models": {"deleted": {"name": "Deleted"}}},
+            "unqueried": {"models": {"keep": {"name": "Keep"}}},
+        }}
+        sync_models.update_opencode_provider(config, "queried", [])
+        self.assertEqual(config["provider"]["queried"]["models"], {})
+        self.assertEqual(set(config["provider"]["unqueried"]["models"]), {"keep"})
+
 
 if __name__ == "__main__":
     unittest.main()

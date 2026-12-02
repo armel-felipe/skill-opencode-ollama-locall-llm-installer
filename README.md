@@ -53,10 +53,13 @@ python scripts/sync_ollama_models.py --mac-host <host> --games-host <host> --lla
 ```
 
 Each host is probed on Ollama `11434`, LM Studio `1234`, and llama.cpp `18080`.
-Unavailable servers are skipped; a server that responds with no models is
-skipped too. For nonstandard URLs/ports, pass repeated `--endpoint NAME=URL`
-instead of host flags. Set `LOCAL_LLM_API_KEY` when a server requires a bearer
-token.
+For each endpoint that returns a valid model list, the provider's model map is
+replaced with exactly the returned IDs: models missing from the response are
+removed, and a valid empty list clears the provider. Unavailable endpoints or
+invalid responses are skipped without deleting existing models. Providers not
+queried are untouched. For nonstandard URLs/ports, pass repeated
+`--endpoint NAME=URL` instead of host flags. Set `LOCAL_LLM_API_KEY` when a
+server requires a bearer token.
 
 ### llama.cpp over Tailscale
 
@@ -91,8 +94,8 @@ python "$env:USERPROFILE\.agents\skills\locall-llm-installer\scripts\sync_ollama
 ```
 
 The script prints the config paths it updated and the list of synced models.
-If all requested providers fail or return no models, it exits with an error and
-leaves OpenCode untouched. Start LM Studio's server in Developer, or run
+If all requested providers fail or return invalid responses, it exits with an
+error and leaves OpenCode untouched. Start LM Studio's server in Developer, or run
 `lms server start`, before syncing it.
 
 After syncing, restart opencode (or run `/models`) so the updated model list
