@@ -7,17 +7,26 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 
 CONFIG_DIR = Path.home() / ".config" / "opencode"
 PI_CONFIG = Path.home() / ".pi" / "agent" / "models.json"
 DEFAULT_LM_STUDIO_URL = "http://localhost:1234"
+OLLAMA_PORT = 11434
+LM_STUDIO_PORT = 1234
 LLAMA_CPP_PORT = 18080
+LOCAL_SERVICES_BY_PORT = {
+    LM_STUDIO_PORT: ("lmstudio", "Lmstudio"),
+    OLLAMA_PORT: ("ollama", "Ollama"),
+    LLAMA_CPP_PORT: ("llamacpp", "Llamacpp"),
+}
 
 
 def parse_host(value: str) -> str:
@@ -35,8 +44,8 @@ def default_endpoints(
     endpoints = {}
     for label, host in (("mac", mac_host), ("games", games_host)):
         if host:
-            endpoints[f"{label}-ollama"] = f"http://{host}:11434"
-            endpoints[f"{label}-lmstudio"] = f"http://{host}:1234"
+            endpoints[f"{label}-ollama"] = f"http://{host}:{OLLAMA_PORT}"
+            endpoints[f"{label}-lmstudio"] = f"http://{host}:{LM_STUDIO_PORT}"
     if llamacpp_host:
         endpoints["llamacpp"] = f"http://{llamacpp_host}:{LLAMA_CPP_PORT}"
     return endpoints
@@ -409,6 +418,75 @@ def _endpoint_root(base_url: str) -> str:
     return root[:-3] if root.endswith("/v1") else root
 
 
+def canonical_provider_identity(base_url: str) -> tuple[str, str] | None:
+    """Return the strict OpenCode identity for a supported local host:port."""
+    if not isinstance(base_url, str):
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(base_url.strip())
+        host = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        return None
+    if parsed.scheme.lower() not in {"http", "https"} or not host:
+        return None
+    service = LOCAL_SERVICES_BY_PORT.get(port)
+    if service is None:
+        return None
+    service_key, display_name = service
+    host = host.lower()
+    return f"{host}-{service_key}", f"{host} {display_name}"
+
+
+def canonicalize_opencode_providers(providers: dict) -> list[str]:
+    """Remove supported local provider entries whose key or name is noncanonical."""
+    if not isinstance(providers, dict):
+        return []
+    removed = []
+    for provider_key, provider in list(providers.items()):
+        if not isinstance(provider, dict):
+            continue
+        options = provider.get("options")
+        base_url = options.get("baseURL") if isinstance(options, dict) else None
+        canonical = canonical_provider_identity(base_url)
+        if canonical is None:
+            continue
+        expected_key, expected_name = canonical
+        if provider_key != expected_key or provider.get("name") != expected_name:
+            del providers[provider_key]
+            removed.append(provider_key)
+    return removed
+
+
+def canonicalize_config_file(config_path: Path, dry_run: bool = False) -> list[str]:
+    """Remove noncanonical supported local providers, optionally without writing."""
+    config = json.loads(strip_jsonc_comments(config_path.read_text(encoding="utf-8")))
+    providers = config.get("provider")
+    if not isinstance(providers, dict):
+        return []
+    removed = canonicalize_opencode_providers(providers)
+    if not removed or dry_run:
+        return removed
+
+    timestamp = datetime.now().strftime("%Y%m%d%H%M%S")
+    backup_path = config_path.with_name(
+        f"{config_path.name}.bak.local-model-cleanup.{timestamp}"
+    )
+    suffix = 1
+    while backup_path.exists():
+        backup_path = config_path.with_name(
+            f"{config_path.name}.bak.local-model-cleanup.{timestamp}.{suffix}"
+        )
+        suffix += 1
+    shutil.copy2(config_path, backup_path)
+    config_path.write_text(
+        json.dumps(config, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    print(f"backup: {backup_path}")
+    return removed
+
+
 def _rows_from_payload(payload) -> list | None:
     """Return API rows, or None when the payload has no recognized model list.
 
@@ -528,8 +606,8 @@ def _host_endpoints(host: str) -> dict[str, str]:
         name, port = value.rsplit(":", 1)
         return {f"{name}-{port}": f"http://{value}"}
     return {
-        f"{value}-ollama": f"http://{value}:11434",
-        f"{value}-lmstudio": f"http://{value}:1234",
+        f"{value}-ollama": f"http://{value}:{OLLAMA_PORT}",
+        f"{value}-lmstudio": f"http://{value}:{LM_STUDIO_PORT}",
         f"{value}-llamacpp": f"http://{value}:{LLAMA_CPP_PORT}",
     }
 
@@ -562,7 +640,35 @@ def main() -> None:
         "--list", action="store_true",
         help="only list the models each endpoint reports; write no config",
     )
+    parser.add_argument(
+        "--canonicalize", action="store_true",
+        help="offline: remove noncanonical providers for supported local service ports",
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true",
+        help="with --canonicalize, report removals without writing or creating a backup",
+    )
     args = parser.parse_args()
+    if args.dry_run and not args.canonicalize:
+        parser.error("--dry-run requires --canonicalize")
+    if args.canonicalize:
+        if args.list or args.endpoint or args.host or args.mac_host or args.games_host or args.llamacpp_host:
+            parser.error("--canonicalize is an offline mode and cannot be combined with discovery options")
+        config_path = find_config()
+        if config_path is None:
+            print(f"error: no opencode config found in {CONFIG_DIR}", file=sys.stderr)
+            sys.exit(1)
+        try:
+            removed = canonicalize_config_file(config_path, dry_run=args.dry_run)
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"error: could not canonicalize {config_path}: {exc}", file=sys.stderr)
+            sys.exit(1)
+        if removed:
+            action = "would remove" if args.dry_run else "removed"
+            print(f"{action} noncanonical local provider(s): {', '.join(removed)}")
+        else:
+            print("No noncanonical supported local providers found.")
+        return
     if args.endpoint and (args.host or args.mac_host or args.games_host or args.llamacpp_host):
         parser.error("use --endpoint or --host/--mac-host/--games-host/--llamacpp-host, not both")
 
@@ -606,10 +712,6 @@ def main() -> None:
                 suffix += f"  [{status}]"
             print(f"  - {model['id']}{suffix}")
 
-    if not discovered:
-        print("No endpoints returned a valid model list; no servers started and configs unchanged.", file=sys.stderr)
-        sys.exit(0 if args.list else 1)
-
     if args.list:
         print("\n--list: discovery only; no config written.")
         return
@@ -619,18 +721,37 @@ def main() -> None:
         print(f"error: no opencode config found in {CONFIG_DIR}", file=sys.stderr)
         sys.exit(1)
     try:
+        removed = canonicalize_config_file(config_path)
+        if removed:
+            print(f"removed noncanonical local provider(s): {', '.join(removed)}")
         config = json.loads(strip_jsonc_comments(config_path.read_text(encoding="utf-8")))
     except (OSError, json.JSONDecodeError) as exc:
-        print(f"error: could not parse {config_path}: {exc}", file=sys.stderr)
+        print(f"error: could not canonicalize or parse {config_path}: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+    if not discovered:
+        print(
+            "No endpoints returned a valid model list; existing canonical model lists were preserved.",
+            file=sys.stderr,
+        )
         sys.exit(1)
 
     providers = config.setdefault("provider", {})
     for name, (base_url, models) in discovered.items():
-        provider = providers.setdefault(name, {})
+        canonical = canonical_provider_identity(base_url)
+        if canonical is None:
+            provider_name = name
+            display_name = name.replace("-", " ").title()
+        else:
+            provider_name, display_name = canonical
+        provider = providers.setdefault(provider_name, {})
         # A stale whitelist hides installed models from the picker; drop it so
         # every model the endpoint reports stays visible.
         provider.pop("whitelist", None)
-        provider.setdefault("name", name.replace("-", " ").title())
+        if canonical is None:
+            provider.setdefault("name", display_name)
+        else:
+            provider["name"] = display_name
         provider.setdefault("npm", "@ai-sdk/openai-compatible")
         options = provider.setdefault("options", {})
         root = base_url.rstrip("/")

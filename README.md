@@ -1,138 +1,116 @@
 # locall-llm-installer
 
-OpenCode skill that syncs locally installed Ollama, LM Studio, and llama.cpp
-server models into the global OpenCode config (`~/.config/opencode/opencode.json`
-or `opencode.jsonc`) and, when present, pi-agent's `~/.pi/agent/models.json`.
+OpenCode skill and Python utility for managing local Ollama, LM Studio, and
+llama.cpp model providers from configured host-and-port endpoints. It can clean
+provider naming without contacting a model API, or discover and sync model IDs
+when an API is reachable.
 
-It updates **only** the matching `provider.<name>.models` sections — every other
-key in your config is left untouched.
+## Strict naming by host and port
 
-## What it does
+The configured `provider.<key>.options.baseURL` is the identity source. The
+script ignores a trailing slash and `/v1` path, then classifies the endpoint by
+explicit port:
 
-- Runs `ollama list` and `ollama show` to capture every installed Ollama model.
-- Queries LM Studio's `/api/v1/models` endpoint, falling back to `/v1/models`,
-  to capture downloaded LLMs.
-- Queries a llama.cpp server's router `/models` endpoint (falling back to
-  `/v1/models`) to capture every registered model, including ones not loaded in
-  memory, and probes `/health` for connectivity.
-- Updates the `provider.ollama.models` map in the global opencode config.
-- Updates the `provider.lmstudio.models` map using the OpenAI-compatible server
-  at `http://localhost:1234/v1` by default.
-- Updates the `provider.llamacpp.models` map using the OpenAI-compatible server
-  at `http://<host>:18080/v1`.
-- Updates the `providers.ollama.models` list in pi-agent when its config exists.
-- Updates the `providers.lmstudio.models` list in pi-agent when its config exists.
-- Updates the `providers.llamacpp.models` list in pi-agent when its config exists.
-- Preserves any existing per-model settings (e.g. `limit`, `options`).
-- Preserves the server's original model identifiers and never infers a context
-  window or tool support.
-- Removes invalid `limit` entries (missing `context` or `output`), which
-  would otherwise prevent opencode from starting.
-- Keeps the original file format (`.json` or `.jsonc`, comments included).
-- Is idempotent — running it again never duplicates entries.
+| Port | Service | Canonical provider key | Canonical display name |
+| --- | --- | --- | --- |
+| `1234` | LM Studio | `<host>-lmstudio` | `<host> Lmstudio` |
+| `11434` | Ollama | `<host>-ollama` | `<host> Ollama` |
+| `18080` | llama.cpp | `<host>-llamacpp` | `<host> Llamacpp` |
 
-## Requirements
+For a supported port, OpenCode keeps an entry only when both its key and
+display name are canonical. Duplicate aliases and incorrectly named entries are
+removed, not renamed or merged. Model IDs in a canonical entry are not edited
+during offline cleanup. Providers on unknown ports and unrelated providers are
+left alone.
 
-- [Ollama](https://ollama.com/) installed and running (`ollama serve`) when
-  syncing Ollama.
-- [LM Studio](https://lmstudio.ai/) installed with its local server running
-  when syncing LM Studio (Developer tab or `lms server start`).
-- A [llama.cpp](https://github.com/ggml-org/llama.cpp) server (`llama-server`)
-  reachable on port `18080` when syncing llama.cpp.
-- Python 3.10+.
-- OpenCode with a global config at `~/.config/opencode/opencode.json` or
-  `opencode.jsonc`.
-- pi-agent is optional; if `~/.pi/agent/models.json` is absent, it is skipped.
+Models are preserved when an API is unavailable or returns an invalid response.
+A valid model-list response is authoritative; a valid empty response clears the
+canonical provider's model map.
 
-## Usage
+## Offline cleanup
 
-Run the bundled script from the skill directory, passing the host(s) to probe:
+No host argument and no model API are needed:
 
 ```bash
-python scripts/sync_ollama_models.py --mac-host <host> --games-host <host> --llamacpp-host <host>
+python scripts/sync_ollama_models.py --canonicalize --dry-run
+python scripts/sync_ollama_models.py --canonicalize
 ```
 
-Each host is probed on Ollama `11434`, LM Studio `1234`, and llama.cpp `18080`.
-For each endpoint that returns a valid model list, the provider's model map is
-replaced with exactly the returned IDs: models missing from the response are
-removed, and a valid empty list clears the provider. Unavailable endpoints or
-invalid responses are skipped without deleting existing models. Providers not
-queried are untouched. For nonstandard URLs/ports, pass repeated
-`--endpoint NAME=URL` instead of host flags. Set `LOCAL_LLM_API_KEY` when a
-server requires a bearer token.
+`--canonicalize --dry-run` reports entries to remove and makes no writes or
+backups. `--canonicalize` creates a timestamped backup before deleting any
+noncanonical supported local provider. If no invalid entries are found, the
+config is not rewritten.
 
-### llama.cpp over Tailscale
+Normal write syncs also enforce canonical naming, including when all requested
+APIs are unreachable. `--list` remains read-only and does not canonicalize.
+
+## Discover and sync models
+
+Each bare `--host` probes all supported services:
 
 ```bash
-python scripts/sync_ollama_models.py --llamacpp-host <IP_TAILSCALE>
-# or explicitly:
-python scripts/sync_ollama_models.py --endpoint llamacpp=http://<IP_TAILSCALE>:18080
+python scripts/sync_ollama_models.py --host <LAN-or-Tailscale-host> --list
+python scripts/sync_ollama_models.py --host <LAN-or-Tailscale-host>
 ```
 
-The script writes `http://<IP_TAILSCALE>:18080/v1` as the provider base URL,
-discovers models via the router `GET /models` (all registered models, loaded or
-not) with a `GET /v1/models` fallback, and probes `GET /health`. Model IDs are
-kept exactly as reported; no context window or tool support is assumed.
+The first command queries model APIs but writes no config. Run it first when a
+live inventory is needed, inspect the IDs, and then repeat the host without
+`--list` to sync. A supported endpoint always uses the canonical host/service
+provider name, even when `--endpoint` was given a different label.
 
-Or point to it directly. The skill lives in one of these places depending on
-how it was installed:
-
-- Global (skills.sh / `npx skills add`): `~/.agents/skills/locall-llm-installer/`
-- Global (manual): `~/.config/opencode/skills/locall-llm-installer/`
-- Project: `.opencode/skills/locall-llm-installer/`
-
-Examples:
+For explicit endpoints, use repeatable `--endpoint NAME=URL` flags and do not
+combine them with host flags:
 
 ```bash
-# macOS / Linux
-python ~/.agents/skills/locall-llm-installer/scripts/sync_ollama_models.py
+python scripts/sync_ollama_models.py \
+  --endpoint lmstudio=http://<host>:1234 \
+  --endpoint llamacpp=http://<host>:18080
 ```
 
-```powershell
-# Windows (PowerShell)
-python "$env:USERPROFILE\.agents\skills\locall-llm-installer\scripts\sync_ollama_models.py"
-```
+Endpoints with other ports can still be queried via `--endpoint`, but are not
+classified or cleaned as one of the supported local services. Set
+`LOCAL_LLM_API_KEY` if an endpoint requires bearer authentication. The script
+never starts servers, loads models, or pulls models.
 
-The script prints the config paths it updated and the list of synced models.
-If all requested providers fail or return invalid responses, it exits with an
-error and leaves OpenCode untouched. Start LM Studio's server in Developer, or run
-`lms server start`, before syncing it.
+Discovery uses Ollama `/api/tags`, LM Studio `/api/v1/models`, and llama.cpp
+router `/models`, with an OpenAI-compatible `/v1/models` fallback. llama.cpp
+also gets a best-effort `/health` probe.
 
-After syncing, restart opencode (or run `/models`) so the updated model list
-is picked up.
+## Config scope and safety
 
-## Installing the skill
+- OpenCode config: `~/.config/opencode/opencode.json` or `opencode.jsonc`.
+- A backup is created before offline cleanup removes entries.
+- Offline cleanup changes only noncanonical supported local provider entries in
+  OpenCode; it does not modify `~/.pi/agent/models.json`.
+- A normal successful sync updates matching pi-agent providers if that file
+  exists.
+- `.json` and `.jsonc` filenames remain unchanged; the serializer writes valid
+  JSON, so JSONC comments are not preserved.
 
-### From this repo
+After syncing models, restart OpenCode or run `/models` to reload the picker.
+
+## Install
+
+The same `SKILL.md` is mirrored for OpenCode, agents, and Claude at:
+`opencode/skills/locall-llm-installer/`, `agents/skills/locall-llm-installer/`,
+and `.claude/skills/locall-llm-installer/`.
+
+For OpenCode:
 
 ```bash
-npx skills add armel-felipe/locall-llm-installer --skill locall-llm-installer --global --yes --agent opencode
+npx skills add armel-felipe/locall-llm-installer \
+  --skill locall-llm-installer --global --yes --agent opencode
 ```
 
-### From a local copy
+For Claude:
 
 ```bash
-npx skills add /path/to/locall-llm-installer --skill locall-llm-installer --global --yes --agent opencode
+npx skills add armel-felipe/locall-llm-installer \
+  --skill locall-llm-installer --global --yes --agent claude
 ```
 
-## How it works
+Python 3.10+ is required. Run tests with:
 
-1. Locates the global opencode config file (`opencode.json` first, then
-   `opencode.jsonc`).
-2. Runs `ollama list` and queries each endpoint's native model API — Ollama
-   `/api/tags`, LM Studio `/api/v1/models`, llama.cpp router `/models` — falling
-   back to the OpenAI-compatible `/v1/models`. llama.cpp endpoints also get a
-   `GET /health` probe.
-3. Parses the config, tolerating `//` and `/* */` comments in `.jsonc`.
-4. Updates only the matching `provider.<name>.models` maps, preserving existing
-   per-model settings and defaulting the display `name` to the model id.
-5. Writes the config back, preserving the original file format.
-
-## Cross-platform
-
-The script resolves the config directory via `Path.home()`, so it works on
-Windows, macOS, and Linux with no path changes.
-
-## License
-
-MIT
+```bash
+python -m unittest discover -s tests -v
+```
