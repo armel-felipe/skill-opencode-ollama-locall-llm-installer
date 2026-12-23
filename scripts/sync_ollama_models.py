@@ -22,10 +22,12 @@ DEFAULT_LM_STUDIO_URL = "http://localhost:1234"
 OLLAMA_PORT = 11434
 LM_STUDIO_PORT = 1234
 LLAMA_CPP_PORT = 18080
+OMLX_PORT = 4321
 LOCAL_SERVICES_BY_PORT = {
     LM_STUDIO_PORT: ("lmstudio", "Lmstudio"),
     OLLAMA_PORT: ("ollama", "Ollama"),
     LLAMA_CPP_PORT: ("llamacpp", "Llamacpp"),
+    OMLX_PORT: ("omlx", "Omlx"),
 }
 
 
@@ -46,6 +48,7 @@ def default_endpoints(
         if host:
             endpoints[f"{label}-ollama"] = f"http://{host}:{OLLAMA_PORT}"
             endpoints[f"{label}-lmstudio"] = f"http://{host}:{LM_STUDIO_PORT}"
+            endpoints[f"{label}-omlx"] = f"http://{host}:{OMLX_PORT}"
     if llamacpp_host:
         endpoints["llamacpp"] = f"http://{llamacpp_host}:{LLAMA_CPP_PORT}"
     return endpoints
@@ -508,7 +511,7 @@ def _rows_from_payload(payload) -> list | None:
 
 
 def _normalize_model(row) -> dict | None:
-    if not isinstance(row, dict) or row.get("type") == "embedding":
+    if not isinstance(row, dict) or (row.get("type") or row.get("model_type")) == "embedding":
         return None
     model_id = row.get("key") or row.get("id") or row.get("model") or row.get("name")
     if not isinstance(model_id, str) or not model_id.strip():
@@ -520,7 +523,7 @@ def _normalize_model(row) -> dict | None:
     display = row.get("display_name")
     if isinstance(display, str) and display.strip() and display.strip() != model_id:
         entry["display_name"] = display.strip()
-    mtype = row.get("type")
+    mtype = row.get("type") or row.get("model_type")
     if isinstance(mtype, str) and mtype:
         entry["type"] = mtype
     # llama.cpp router mode reports a load state per registered model; keep it
@@ -536,7 +539,7 @@ def discover_models(base_url: str, api_key: str | None = None) -> tuple[list[dic
 
     Tries the native paths first (LM Studio ``/api/v1/models``, Ollama
     ``/api/tags``, llama.cpp router ``/models``) and falls back to the
-    OpenAI-compatible ``/v1/models``. The llama.cpp router ``/models`` path is
+    OpenAI-compatible ``/v1/models`` (also used by OMLX). The llama.cpp router ``/models`` path is
     preferred over ``/v1/models`` because it lists every registered model,
     including ones not currently loaded in memory.
     Returns ``(models, source_url_or_error)``.
@@ -609,16 +612,17 @@ def _host_endpoints(host: str) -> dict[str, str]:
         f"{value}-ollama": f"http://{value}:{OLLAMA_PORT}",
         f"{value}-lmstudio": f"http://{value}:{LM_STUDIO_PORT}",
         f"{value}-llamacpp": f"http://{value}:{LLAMA_CPP_PORT}",
+        f"{value}-omlx": f"http://{value}:{OMLX_PORT}",
     }
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Discover models on any Ollama/LM Studio/llama.cpp endpoint and sync them into OpenCode and pi-agent."
+        description="Discover models on any Ollama/LM Studio/llama.cpp/OMLX endpoint and sync them into OpenCode and pi-agent."
     )
     parser.add_argument(
         "--host", action="append", metavar="HOST[:PORT]",
-        help=f"host or host:port to probe (Ollama :11434, LM Studio :1234, llama.cpp :{LLAMA_CPP_PORT}); repeatable",
+        help=f"host or host:port to probe (Ollama :11434, LM Studio :1234, llama.cpp :{LLAMA_CPP_PORT}, OMLX :{OMLX_PORT}); repeatable",
     )
     parser.add_argument(
         "--mac-host", type=parse_host,

@@ -473,6 +473,40 @@ class GlobalSyncModelsTests(unittest.TestCase):
         self.assertEqual(config["provider"]["queried"]["models"], {})
         self.assertEqual(set(config["provider"]["unqueried"]["models"]), {"keep"})
 
+    def test_omlx_supported_port_identity_and_host_expansion(self):
+        self.assertEqual(
+            sync_models.canonical_provider_identity("http://100.87.71.48:4321/v1"),
+            ("100.87.71.48-omlx", "100.87.71.48 Omlx"),
+        )
+        self.assertEqual(
+            sync_models.canonical_provider_identity("http://100.71.145.119:4321/v1/"),
+            ("100.71.145.119-omlx", "100.71.145.119 Omlx"),
+        )
+        endpoints = sync_models._host_endpoints("100.87.71.48")
+        self.assertEqual(endpoints["100.87.71.48-omlx"], "http://100.87.71.48:4321")
+        self.assertIn("100.87.71.48-omlx", endpoints)
+
+    def test_discovers_omlx_v1_models_with_model_type(self):
+        base_url = self.serve({"/v1/models": (200, {"object": "list", "data": [
+            {"id": "Qwen4-35B-A3B-MLX-4bit", "object": "model", "owned_by": "omlx",
+             "model_type": "vlm", "max_model_len": 200000},
+            {"id": "Inkling-2-Mini-DFlash2", "object": "model", "owned_by": "omlx",
+             "model_type": "llm", "max_model_len": 1048576},
+            {"id": "embed-model", "object": "model", "owned_by": "omlx",
+             "model_type": "embedding"},
+        ]})})
+        models, source = sync_models.discover_models(base_url)
+        self.assertEqual([row["id"] for row in models], ["Qwen4-35B-A3B-MLX-4bit", "Inkling-2-Mini-DFlash2"])
+        self.assertEqual(models[0]["type"], "vlm")
+        self.assertTrue(source.endswith("/v1/models"))
+
+    def test_skill_docs_include_omlx(self):
+        repository_root = SCRIPT.parents[1]
+        skill_lower = " ".join((repository_root / "SKILL.md").read_text(encoding="utf-8").lower().split())
+        readme_lower = " ".join((repository_root / "README.md").read_text(encoding="utf-8").lower().split())
+        self.assertIn("| `4321` | omlx | `<host>-omlx` | `<host> omlx` |", skill_lower)
+        self.assertIn("| `4321` | omlx | `<host>-omlx` | `<host> omlx` |", readme_lower)
+
 
 if __name__ == "__main__":
     unittest.main()

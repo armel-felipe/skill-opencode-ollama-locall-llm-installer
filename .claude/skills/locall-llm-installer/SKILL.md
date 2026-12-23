@@ -9,7 +9,7 @@ description: >-
 
 # locall-llm-installer
 
-Manage local Ollama, LM Studio, and llama.cpp providers in OpenCode. Use the
+Manage local Ollama, LM Studio, llama.cpp, and OMLX providers in OpenCode. Use the
 configured `host:port` as the source of truth for local service identity; do not
 guess from provider labels or model IDs.
 
@@ -24,6 +24,7 @@ explicit port determines the service:
 | `1234` | LM Studio | `<host>-lmstudio` | `<host> Lmstudio` |
 | `11434` | Ollama | `<host>-ollama` | `<host> Ollama` |
 | `18080` | llama.cpp | `<host>-llamacpp` | `<host> Llamacpp` |
+| `4321` | OMLX | `<host>-omlx` | `<host> Omlx` |
 
 For example, `http://100.87.71.48:1234/v1` must be represented by key
 `100.87.71.48-lmstudio` and display name `100.87.71.48 Lmstudio`.
@@ -75,6 +76,7 @@ The bundled script `scripts/sync_ollama_models.py` discovers model IDs from:
 - Ollama `GET /api/tags` on port `11434`
 - LM Studio `GET /api/v1/models` on port `1234`
 - llama.cpp router `GET /models` on port `18080`
+- OMLX OpenAI-compatible `GET /v1/models` on port `4321`
 - OpenAI-compatible `GET /v1/models` as a fallback
 
 Use `--list` first when a live inventory is requested. It makes API requests but
@@ -98,7 +100,7 @@ python scripts/sync_ollama_models.py --endpoint <label>=http://<host>:1234
 ```
 
 Repeat `--host` or `--endpoint` for multiple endpoints. Known default ports are
-expanded to all three services. `--mac-host`, `--games-host`, and
+expanded to all supported services. `--mac-host`, `--games-host`, and
 `--llamacpp-host` are compatibility aliases. Use `LOCAL_LLM_API_KEY` for
 optional bearer authentication. The script never starts servers.
 

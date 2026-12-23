@@ -1,7 +1,7 @@
 # locall-llm-installer
 
-OpenCode skill and Python utility for managing local Ollama, LM Studio, and
-llama.cpp model providers from configured host-and-port endpoints. It can clean
+OpenCode skill and Python utility for managing local Ollama, LM Studio,
+llama.cpp, and OMLX model providers from configured host-and-port endpoints. It can clean
 provider naming without contacting a model API, or discover and sync model IDs
 when an API is reachable.
 
@@ -16,6 +16,7 @@ explicit port:
 | `1234` | LM Studio | `<host>-lmstudio` | `<host> Lmstudio` |
 | `11434` | Ollama | `<host>-ollama` | `<host> Ollama` |
 | `18080` | llama.cpp | `<host>-llamacpp` | `<host> Llamacpp` |
+| `4321` | OMLX | `<host>-omlx` | `<host> Omlx` |
 
 For a supported port, OpenCode keeps an entry only when both its key and
 display name are canonical. Duplicate aliases and incorrectly named entries are
@@ -73,8 +74,8 @@ classified or cleaned as one of the supported local services. Set
 never starts servers, loads models, or pulls models.
 
 Discovery uses Ollama `/api/tags`, LM Studio `/api/v1/models`, and llama.cpp
-router `/models`, with an OpenAI-compatible `/v1/models` fallback. llama.cpp
-also gets a best-effort `/health` probe.
+router `/models`, with an OpenAI-compatible `/v1/models` fallback (also used by
+OMLX on port 4321). llama.cpp also gets a best-effort `/health` probe.
 
 ## Config scope and safety
 
