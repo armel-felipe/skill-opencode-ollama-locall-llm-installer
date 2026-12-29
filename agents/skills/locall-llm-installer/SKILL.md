@@ -79,6 +79,11 @@ The bundled script `scripts/sync_ollama_models.py` discovers model IDs from:
 - Splash OpenAI-compatible `GET /v1/models` on port `4321`
 - OpenAI-compatible `GET /v1/models` as a fallback
 
+When the user invokes `@locall-llm-installer` (or asks to sync, update, list, or
+clean local providers), run the bundled script yourself in the terminal from
+this skill's base directory (`python3 scripts/sync_ollama_models.py ...`); do
+not ask the user to type the command manually.
+
 Use `--list` first when a live inventory is requested. It makes API requests but
 does not write config:
 

@@ -655,6 +655,25 @@ class GlobalSyncModelsTests(unittest.TestCase):
             )
             self.assertEqual(model["limit"], {"context": 262144, "input": 229376, "output": 32768})
 
+    def test_docs_explain_sync_purpose_and_both_ways(self):
+        repository_root = SCRIPT.parents[1]
+        readme_lower = " ".join(
+            (repository_root / "README.md").read_text(encoding="utf-8").lower().split()
+        )
+        skill_lower = " ".join(
+            (repository_root / "SKILL.md").read_text(encoding="utf-8").lower().split()
+        )
+        for required in (
+            "## what sync does and when to use it",
+            "## how to sync",
+            "### by asking the agent (skill invocation)",
+            "### from the terminal",
+            "@locall-llm-installer",
+        ):
+            self.assertIn(required, readme_lower)
+        self.assertIn("run the bundled script yourself", skill_lower)
+        self.assertIn("@locall-llm-installer", skill_lower)
+
     def test_skill_docs_include_splash(self):
         repository_root = SCRIPT.parents[1]
         skill_lower = " ".join((repository_root / "SKILL.md").read_text(encoding="utf-8").lower().split())

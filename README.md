@@ -78,6 +78,56 @@ Without re-syncing after a model switch the alias still works, and Splash maps a
 unsupported effort value to its nearest known level. Run the sync again to
 refresh the exact reasoning levels, context, and modalities for the loaded model.
 
+## What sync does and when to use it
+
+Syncing keeps the OpenCode configuration (and optional pi-agent providers) match
+the local model servers currently running. Run a sync when:
+
+- you started or stopped a local server, or switched the loaded model in Splash;
+- you want the picker to show the current model IDs with real capabilities
+  (context window, text/vision modalities, and reasoning effort variants);
+- you want duplicate or noncanonical entries for supported local ports cleaned
+  up (offline equivalent: `--canonicalize`).
+
+A write sync probes every requested endpoint and treats the first valid model
+list as authoritative. It creates or updates the canonical provider entry,
+refreshes capability metadata from the API, removes noncanonical entries for
+supported ports (after a timestamped backup), and leaves canonical model lists
+untouched when an API is unavailable or returns an invalid response. It never
+starts servers, loads models, or pulls models. A successful sync also updates
+matching providers in `~/.pi/agent/models.json` when that file exists.
+
+## How to sync
+
+### By asking the agent (skill invocation)
+
+In OpenCode (or any agent with this skill installed), mention the skill and ask
+in plain language. The skill instructs the agent to run the bundled script
+itself in the terminal, so you do not type commands:
+
+```text
+@locall-llm-installer sincroniza os modelos do host <host>
+```
+
+Other useful requests: "lista os modelos do host `<host>`" (discovery only),
+"atualiza o Splash do host `<host>`", or "limpa os providers fora do padrão".
+When a live inventory is requested, the agent runs `--list` first and then the
+same host arguments without `--list` to write the config.
+
+### From the terminal
+
+```bash
+# discovery only: queries APIs, writes nothing
+python3 ~/.agents/skills/locall-llm-installer/scripts/sync_ollama_models.py --host <host> --list
+
+# write sync: updates OpenCode (and pi-agent if present)
+python3 ~/.agents/skills/locall-llm-installer/scripts/sync_ollama_models.py --host <host>
+```
+
+From a checkout of this repository, use `python3 scripts/sync_ollama_models.py`
+with the same arguments. After a write sync, restart OpenCode or run `/models`
+to reload the picker.
+
 ## Offline cleanup
 
 No host argument and no model API are needed:
