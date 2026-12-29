@@ -1,9 +1,9 @@
 # locall-llm-installer
 
 OpenCode skill and Python utility for managing local Ollama, LM Studio,
-llama.cpp, and OMLX model providers from configured host-and-port endpoints. It can clean
-provider naming without contacting a model API, or discover and sync model IDs
-when an API is reachable.
+llama.cpp, and Splash model providers from configured host-and-port endpoints. It
+can clean provider naming without contacting a model API, or discover and sync
+model IDs and capabilities when an API is reachable.
 
 ## Strict naming by host and port
 
@@ -16,7 +16,10 @@ explicit port:
 | `1234` | LM Studio | `<host>-lmstudio` | `<host> Lmstudio` |
 | `11434` | Ollama | `<host>-ollama` | `<host> Ollama` |
 | `18080` | llama.cpp | `<host>-llamacpp` | `<host> Llamacpp` |
-| `4321` | OMLX | `<host>-omlx` | `<host> Omlx` |
+| `4321` | Splash | `<host>-splash` | `<host> Splash` |
+
+For example, `http://192.0.2.10:1234/v1` must be represented by key
+`192.0.2.10-lmstudio` and display name `192.0.2.10 Lmstudio`.
 
 For a supported port, OpenCode keeps an entry only when both its key and
 display name are canonical. Duplicate aliases and incorrectly named entries are
@@ -27,6 +30,53 @@ left alone.
 Models are preserved when an API is unavailable or returns an invalid response.
 A valid model-list response is authoritative; a valid empty response clears the
 canonical provider's model map.
+
+## Splash on port 4321
+
+Splash is a local Apple-silicon inference server with an OpenAI-compatible API.
+When it listens on port `4321`, this skill classifies the endpoint as Splash:
+canonical provider key `<host>-splash` and display name `<host> Splash`.
+
+Splash serves one loaded model at a time:
+
+- `GET /v1/models` returns an OpenAI-style `data` array (plus a summary `models`
+  array; the sync prefers `data`) with the served model ID and its capabilities:
+  context (`context_length` / `max_model_len`), input modalities
+  (`input_modalities` / `vision`), and reasoning (`reasoning.thinks`,
+  `reasoning.efforts`, `reasoning.default`, `reasoning.off`).
+- Switching models in the Splash app changes the served model ID (for example
+  `local/<model>`), context, modalities, and reasoning efforts.
+- The sync refreshes those capability fields on every run: OpenCode
+  `modalities`, `attachment`, `limit`, `reasoning`, and `variants`, plus Pi
+  `input`, `reasoning`, `thinkingLevelMap`, `contextWindow`, and `maxTokens`.
+  Model names and unrelated custom settings are preserved.
+- Reasoning variants come from the real `reasoning.efforts` reported by Splash,
+  with `none` added when `reasoning.off` is true (for example `none`, `low`,
+  `high`, `xhigh`).
+
+### Generic model alias (`splash_model`)
+
+Because the served model ID changes when you switch models, use a stable alias
+so clients can always call the running model:
+
+1. In the Splash app open Launch Options → API Settings → Model aliases, add
+   `splash_model`, enable **Return first alias**, then click **Restart to
+   Apply**. This maps to `--served-model-name splash_model
+   --announce-served-name`. The choice is saved in Splash's launch options and
+   applies to any model loaded afterwards.
+2. `/v1/models` then lists `splash_model` first (followed by the real loaded ID),
+   and requests with `"model": "splash_model"` are accepted for whichever model
+   is loaded.
+3. The OpenCode provider key remains `<host>-splash`; the model entry is
+   `splash_model`.
+
+Text-only models report `vision: false` and `input_modalities: ["text"]`; the
+sync writes `attachment: false` and `modalities.input: ["text"]` so clients never
+send images to them.
+
+Without re-syncing after a model switch the alias still works, and Splash maps an
+unsupported effort value to its nearest known level. Run the sync again to
+refresh the exact reasoning levels, context, and modalities for the loaded model.
 
 ## Offline cleanup
 
@@ -47,15 +97,16 @@ APIs are unreachable. `--list` remains read-only and does not canonicalize.
 
 ## Discover and sync models
 
-Each bare `--host` probes all supported services:
+Each bare `--host` probes all supported services (Ollama `:11434`, LM Studio
+`:1234`, llama.cpp `:18080`, and Splash `:4321`):
 
 ```bash
 python scripts/sync_ollama_models.py --host <LAN-or-Tailscale-host> --list
 python scripts/sync_ollama_models.py --host <LAN-or-Tailscale-host>
 ```
 
-The first command queries model APIs but writes no config. Run it first when a
-live inventory is needed, inspect the IDs, and then repeat the host without
+Run `--list` first when you want a live inventory: it queries model APIs but
+writes no config. Inspect the reported IDs, then repeat the host without
 `--list` to sync. A supported endpoint always uses the canonical host/service
 provider name, even when `--endpoint` was given a different label.
 
@@ -65,7 +116,7 @@ combine them with host flags:
 ```bash
 python scripts/sync_ollama_models.py \
   --endpoint lmstudio=http://<host>:1234 \
-  --endpoint llamacpp=http://<host>:18080
+  --endpoint splash=http://<host>:4321
 ```
 
 Endpoints with other ports can still be queried via `--endpoint`, but are not
@@ -74,8 +125,16 @@ classified or cleaned as one of the supported local services. Set
 never starts servers, loads models, or pulls models.
 
 Discovery uses Ollama `/api/tags`, LM Studio `/api/v1/models`, and llama.cpp
-router `/models`, with an OpenAI-compatible `/v1/models` fallback (also used by
-OMLX on port 4321). llama.cpp also gets a best-effort `/health` probe.
+router `/models`, with an OpenAI-compatible `/v1/models` path (used by Splash on
+port `4321` and as a general fallback). llama.cpp also gets a best-effort
+`/health` probe. On a write sync, the first valid model-list response is the
+authoritative snapshot: model IDs missing from it are removed, and a valid
+empty list clears the provider's models, while an unavailable or invalid API
+response leaves the canonical provider's models untouched.
+
+The sync command also updates matching providers in `~/.pi/agent/models.json`
+when that file exists. Offline canonicalization is scoped to OpenCode and never
+modifies pi-agent.
 
 ## Config scope and safety
 
@@ -99,14 +158,14 @@ and `.claude/skills/locall-llm-installer/`.
 For OpenCode:
 
 ```bash
-npx skills add armel-felipe/locall-llm-installer \
+npx skills add armel-felipe/skill-opencode-ollama-locall-llm-installer \
   --skill locall-llm-installer --global --yes --agent opencode
 ```
 
 For Claude:
 
 ```bash
-npx skills add armel-felipe/locall-llm-installer \
+npx skills add armel-felipe/skill-opencode-ollama-locall-llm-installer \
   --skill locall-llm-installer --global --yes --agent claude
 ```
 

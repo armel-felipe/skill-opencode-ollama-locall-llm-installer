@@ -23,8 +23,8 @@ unreachable.
 - Identify supported local services from `provider.*.options.baseURL` and their
   explicit port: LM Studio `1234`, Ollama `11434`, and llama.cpp `18080`.
 - Derive the canonical provider key and display name from the endpoint host and
-  service, for example `100.87.71.48-lmstudio` and
-  `100.87.71.48 Lmstudio`.
+  service, for example `192.0.2.10-lmstudio` and
+  `192.0.2.10 Lmstudio`.
 - For each recognized endpoint, keep only an entry whose key and display name
   are both canonical. Delete duplicate aliases and incorrectly named entries;
   do not rename, promote, or merge their model lists.

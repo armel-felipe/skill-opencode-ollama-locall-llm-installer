@@ -86,27 +86,33 @@ class GlobalSyncModelsTests(unittest.TestCase):
         )
         self.assertEqual(endpoints["mac-ollama"], "http://192.0.2.10:11434")
         self.assertEqual(endpoints["mac-lmstudio"], "http://192.0.2.10:1234")
+        self.assertEqual(endpoints["mac-splash"], "http://192.0.2.10:4321")
         self.assertEqual(endpoints["games-ollama"], "http://games.tailnet:11434")
         self.assertEqual(endpoints["games-lmstudio"], "http://games.tailnet:1234")
+        self.assertEqual(endpoints["games-splash"], "http://games.tailnet:4321")
         self.assertEqual(endpoints["llamacpp"], "http://100.64.0.8:18080")
 
     def test_host_expansion_includes_llamacpp_and_explicit_port(self):
         endpoints = sync_models._host_endpoints("100.64.0.8")
         self.assertEqual(endpoints["100.64.0.8-llamacpp"], "http://100.64.0.8:18080")
+        self.assertEqual(endpoints["100.64.0.8-splash"], "http://100.64.0.8:4321")
         self.assertEqual(sync_models._host_endpoints("server:8188"), {"server-8188": "http://server:8188"})
 
     def test_canonical_provider_identity_uses_supported_ports_and_names(self):
         identity = getattr(sync_models, "canonical_provider_identity", None)
         self.assertTrue(callable(identity), "canonical_provider_identity is not implemented")
         expected = {
-            "http://100.87.71.48:1234/v1": (
-                "100.87.71.48-lmstudio", "100.87.71.48 Lmstudio"
+            "http://192.0.2.10:1234/v1": (
+                "192.0.2.10-lmstudio", "192.0.2.10 Lmstudio"
             ),
             "http://mac.tailnet:11434/v1": (
                 "mac.tailnet-ollama", "mac.tailnet Ollama"
             ),
             "http://games.tailnet:18080/v1": (
                 "games.tailnet-llamacpp", "games.tailnet Llamacpp"
+            ),
+            "http://192.0.2.10:4321/v1": (
+                "192.0.2.10-splash", "192.0.2.10 Splash"
             ),
         }
         for url, canonical in expected.items():
@@ -116,9 +122,9 @@ class GlobalSyncModelsTests(unittest.TestCase):
     def test_canonical_provider_identity_handles_v1_and_trailing_slashes(self):
         identity = getattr(sync_models, "canonical_provider_identity", None)
         self.assertTrue(callable(identity), "canonical_provider_identity is not implemented")
-        expected = ("100.87.71.48-lmstudio", "100.87.71.48 Lmstudio")
-        self.assertEqual(identity("http://100.87.71.48:1234"), expected)
-        self.assertEqual(identity("http://100.87.71.48:1234/v1/"), expected)
+        expected = ("192.0.2.10-lmstudio", "192.0.2.10 Lmstudio")
+        self.assertEqual(identity("http://192.0.2.10:1234"), expected)
+        self.assertEqual(identity("http://192.0.2.10:1234/v1/"), expected)
 
     def test_canonical_provider_identity_ignores_unsupported_or_invalid_urls(self):
         identity = getattr(sync_models, "canonical_provider_identity", None)
@@ -131,14 +137,14 @@ class GlobalSyncModelsTests(unittest.TestCase):
         self.assertTrue(callable(canonicalize), "canonicalize_opencode_providers is not implemented")
         models = {"qwen/model": {"name": "Qwen", "limit": {"context": 32768}}}
         providers = {
-            "100.87.71.48-lmstudio": {
-                "name": "100.87.71.48 Lmstudio",
-                "options": {"baseURL": "http://100.87.71.48:1234/v1"},
+            "192.0.2.10-lmstudio": {
+                "name": "192.0.2.10 Lmstudio",
+                "options": {"baseURL": "http://192.0.2.10:1234/v1"},
                 "models": models,
             },
             "mac-lmstudio": {
                 "name": "Mac Lmstudio",
-                "options": {"baseURL": "http://100.87.71.48:1234/v1"},
+                "options": {"baseURL": "http://192.0.2.10:1234/v1"},
                 "models": {"stale-alias-model": {"name": "Stale"}},
             },
         }
@@ -146,28 +152,28 @@ class GlobalSyncModelsTests(unittest.TestCase):
         removed = canonicalize(providers)
 
         self.assertEqual(removed, ["mac-lmstudio"])
-        self.assertEqual(set(providers), {"100.87.71.48-lmstudio"})
-        self.assertEqual(providers["100.87.71.48-lmstudio"]["models"], models)
+        self.assertEqual(set(providers), {"192.0.2.10-lmstudio"})
+        self.assertEqual(providers["192.0.2.10-lmstudio"]["models"], models)
 
     def test_canonicalization_removes_known_endpoint_with_wrong_key_or_display_name(self):
         canonicalize = getattr(sync_models, "canonicalize_opencode_providers", None)
         self.assertTrue(callable(canonicalize), "canonicalize_opencode_providers is not implemented")
         providers = {
-            "100.87.71.48-lmstudio": {
+            "192.0.2.10-lmstudio": {
                 "name": "Wrong display",
-                "options": {"baseURL": "http://100.87.71.48:1234/v1"},
+                "options": {"baseURL": "http://192.0.2.10:1234/v1"},
                 "models": {"model": {"name": "Model"}},
             },
             "old-alias": {
-                "name": "100.71.145.119 Lmstudio",
-                "options": {"baseURL": "http://100.71.145.119:1234/v1"},
+                "name": "198.51.100.20 Lmstudio",
+                "options": {"baseURL": "http://198.51.100.20:1234/v1"},
                 "models": {"model": {"name": "Model"}},
             },
         }
 
         removed = canonicalize(providers)
 
-        self.assertEqual(set(removed), {"100.87.71.48-lmstudio", "old-alias"})
+        self.assertEqual(set(removed), {"192.0.2.10-lmstudio", "old-alias"})
         self.assertEqual(providers, {})
 
     def test_canonicalization_preserves_unknown_port_and_unrelated_providers(self):
@@ -200,7 +206,7 @@ class GlobalSyncModelsTests(unittest.TestCase):
                 "provider": {
                     "old-alias": {
                         "name": "Mac Lmstudio",
-                        "options": {"baseURL": "http://100.87.71.48:1234/v1"},
+                        "options": {"baseURL": "http://192.0.2.10:1234/v1"},
                         "models": {"model/id": {"name": "Model"}},
                     },
                 },
@@ -227,7 +233,7 @@ class GlobalSyncModelsTests(unittest.TestCase):
                 "provider": {
                     "old-alias": {
                         "name": "Mac Lmstudio",
-                        "options": {"baseURL": "http://100.87.71.48:1234/v1"},
+                        "options": {"baseURL": "http://192.0.2.10:1234/v1"},
                         "models": {"model/id": {"name": "Model"}},
                     },
                 },
@@ -249,7 +255,7 @@ class GlobalSyncModelsTests(unittest.TestCase):
                 "provider": {
                     "old-alias": {
                         "name": "Mac Lmstudio",
-                        "options": {"baseURL": "http://100.87.71.48:1234/v1"},
+                        "options": {"baseURL": "http://192.0.2.10:1234/v1"},
                         "models": {"existing/model": {"name": "Existing"}},
                     },
                 },
@@ -276,7 +282,7 @@ class GlobalSyncModelsTests(unittest.TestCase):
                 "provider": {
                     "old-alias": {
                         "name": "Mac Lmstudio",
-                        "options": {"baseURL": "http://100.87.71.48:1234/v1"},
+                        "options": {"baseURL": "http://192.0.2.10:1234/v1"},
                         "models": {"old/model": {"name": "Old"}},
                     },
                 },
@@ -286,21 +292,21 @@ class GlobalSyncModelsTests(unittest.TestCase):
                 patch.object(
                     sync_models,
                     "discover_models",
-                    return_value=([{"id": "new/model"}], "http://100.87.71.48:1234/api/v1/models"),
+                    return_value=([{"id": "new/model"}], "http://192.0.2.10:1234/api/v1/models"),
                 ),
                 patch.object(sync_models, "PI_CONFIG", Path(directory) / "missing-pi-models.json"),
                 patch.object(
                     sync_models.sys,
                     "argv",
-                    ["sync_ollama_models.py", "--endpoint", "custom-alias=http://100.87.71.48:1234"],
+                    ["sync_ollama_models.py", "--endpoint", "custom-alias=http://192.0.2.10:1234"],
                 ),
             ):
                 sync_models.main()
 
             updated = json.loads(config_path.read_text(encoding="utf-8"))
-            self.assertEqual(set(updated["provider"]), {"100.87.71.48-lmstudio"})
-            provider = updated["provider"]["100.87.71.48-lmstudio"]
-            self.assertEqual(provider["name"], "100.87.71.48 Lmstudio")
+            self.assertEqual(set(updated["provider"]), {"192.0.2.10-lmstudio"})
+            provider = updated["provider"]["192.0.2.10-lmstudio"]
+            self.assertEqual(provider["name"], "192.0.2.10 Lmstudio")
             self.assertEqual(set(provider["models"]), {"new/model"})
 
     def test_failed_sync_cleans_alias_but_preserves_canonical_models(self):
@@ -309,14 +315,14 @@ class GlobalSyncModelsTests(unittest.TestCase):
             existing_models = {"qwen/model": {"name": "Qwen", "limit": {"context": 32768}}}
             config_path.write_text(json.dumps({
                 "provider": {
-                    "100.87.71.48-lmstudio": {
-                        "name": "100.87.71.48 Lmstudio",
-                        "options": {"baseURL": "http://100.87.71.48:1234/v1"},
+                    "192.0.2.10-lmstudio": {
+                        "name": "192.0.2.10 Lmstudio",
+                        "options": {"baseURL": "http://192.0.2.10:1234/v1"},
                         "models": existing_models,
                     },
                     "old-alias": {
                         "name": "Mac Lmstudio",
-                        "options": {"baseURL": "http://100.87.71.48:1234/v1"},
+                        "options": {"baseURL": "http://192.0.2.10:1234/v1"},
                         "models": {"alias/model": {"name": "Alias"}},
                     },
                 },
@@ -328,7 +334,7 @@ class GlobalSyncModelsTests(unittest.TestCase):
                 patch.object(
                     sync_models.sys,
                     "argv",
-                    ["sync_ollama_models.py", "--endpoint", "100.87.71.48-lmstudio=http://100.87.71.48:1234"],
+                    ["sync_ollama_models.py", "--endpoint", "192.0.2.10-lmstudio=http://192.0.2.10:1234"],
                 ),
             ):
                 with self.assertRaises(SystemExit) as exit_info:
@@ -336,8 +342,8 @@ class GlobalSyncModelsTests(unittest.TestCase):
                 self.assertEqual(exit_info.exception.code, 1)
 
             updated = json.loads(config_path.read_text(encoding="utf-8"))
-            self.assertEqual(set(updated["provider"]), {"100.87.71.48-lmstudio"})
-            self.assertEqual(updated["provider"]["100.87.71.48-lmstudio"]["models"], existing_models)
+            self.assertEqual(set(updated["provider"]), {"192.0.2.10-lmstudio"})
+            self.assertEqual(updated["provider"]["192.0.2.10-lmstudio"]["models"], existing_models)
             backups = list(Path(directory).glob("opencode.json.bak.local-model-cleanup.*"))
             self.assertEqual(len(backups), 1)
 
@@ -346,9 +352,9 @@ class GlobalSyncModelsTests(unittest.TestCase):
             config_path = Path(directory) / "opencode.json"
             config_path.write_text(json.dumps({
                 "provider": {
-                    "100.87.71.48-lmstudio": {
-                        "name": "100.87.71.48 Lmstudio",
-                        "options": {"baseURL": "http://100.87.71.48:1234/v1"},
+                    "192.0.2.10-lmstudio": {
+                        "name": "192.0.2.10 Lmstudio",
+                        "options": {"baseURL": "http://192.0.2.10:1234/v1"},
                         "models": {"deleted/model": {"name": "Deleted"}},
                     },
                 },
@@ -358,20 +364,20 @@ class GlobalSyncModelsTests(unittest.TestCase):
                 patch.object(
                     sync_models,
                     "discover_models",
-                    return_value=([], "http://100.87.71.48:1234/api/v1/models"),
+                    return_value=([], "http://192.0.2.10:1234/api/v1/models"),
                 ),
                 patch.object(sync_models, "PI_CONFIG", Path(directory) / "missing-pi-models.json"),
                 patch.object(
                     sync_models.sys,
                     "argv",
-                    ["sync_ollama_models.py", "--endpoint", "alias=http://100.87.71.48:1234"],
+                    ["sync_ollama_models.py", "--endpoint", "alias=http://192.0.2.10:1234"],
                 ),
             ):
                 sync_models.main()
 
             updated = json.loads(config_path.read_text(encoding="utf-8"))
             self.assertEqual(
-                updated["provider"]["100.87.71.48-lmstudio"]["models"],
+                updated["provider"]["192.0.2.10-lmstudio"]["models"],
                 {},
             )
 
@@ -382,7 +388,7 @@ class GlobalSyncModelsTests(unittest.TestCase):
                 "provider": {
                     "old-alias": {
                         "name": "Mac Lmstudio",
-                        "options": {"baseURL": "http://100.87.71.48:1234/v1"},
+                        "options": {"baseURL": "http://192.0.2.10:1234/v1"},
                         "models": {"model": {"name": "Model"}},
                     },
                 },
@@ -393,12 +399,12 @@ class GlobalSyncModelsTests(unittest.TestCase):
                 patch.object(
                     sync_models,
                     "discover_models",
-                    return_value=([{"id": "model"}], "http://100.87.71.48:1234/api/v1/models"),
+                    return_value=([{"id": "model"}], "http://192.0.2.10:1234/api/v1/models"),
                 ),
                 patch.object(
                     sync_models.sys,
                     "argv",
-                    ["sync_ollama_models.py", "--endpoint", "alias=http://100.87.71.48:1234", "--list"],
+                    ["sync_ollama_models.py", "--endpoint", "alias=http://192.0.2.10:1234", "--list"],
                 ),
             ):
                 sync_models.main()
@@ -416,6 +422,7 @@ class GlobalSyncModelsTests(unittest.TestCase):
             "| `1234` | lm studio | `<host>-lmstudio` | `<host> lmstudio` |",
             "| `11434` | ollama | `<host>-ollama` | `<host> ollama` |",
             "| `18080` | llama.cpp | `<host>-llamacpp` | `<host> llamacpp` |",
+            "| `4321` | splash | `<host>-splash` | `<host> splash` |",
             "do not rename, promote, or merge a noncanonical provider.",
             "an unavailable or invalid api response does not clear models",
             "--canonicalize --dry-run",
@@ -473,39 +480,197 @@ class GlobalSyncModelsTests(unittest.TestCase):
         self.assertEqual(config["provider"]["queried"]["models"], {})
         self.assertEqual(set(config["provider"]["unqueried"]["models"]), {"keep"})
 
-    def test_omlx_supported_port_identity_and_host_expansion(self):
+    def test_splash_supported_port_identity_and_host_expansion(self):
         self.assertEqual(
-            sync_models.canonical_provider_identity("http://100.87.71.48:4321/v1"),
-            ("100.87.71.48-omlx", "100.87.71.48 Omlx"),
+            sync_models.canonical_provider_identity("http://192.0.2.10:4321/v1"),
+            ("192.0.2.10-splash", "192.0.2.10 Splash"),
         )
         self.assertEqual(
-            sync_models.canonical_provider_identity("http://100.71.145.119:4321/v1/"),
-            ("100.71.145.119-omlx", "100.71.145.119 Omlx"),
+            sync_models.canonical_provider_identity("http://198.51.100.20:4321/v1/"),
+            ("198.51.100.20-splash", "198.51.100.20 Splash"),
         )
-        endpoints = sync_models._host_endpoints("100.87.71.48")
-        self.assertEqual(endpoints["100.87.71.48-omlx"], "http://100.87.71.48:4321")
-        self.assertIn("100.87.71.48-omlx", endpoints)
+        endpoints = sync_models._host_endpoints("192.0.2.10")
+        self.assertEqual(endpoints["192.0.2.10-splash"], "http://192.0.2.10:4321")
+        self.assertIn("192.0.2.10-splash", endpoints)
 
-    def test_discovers_omlx_v1_models_with_model_type(self):
+    def test_discovers_splash_v1_models_with_model_type(self):
         base_url = self.serve({"/v1/models": (200, {"object": "list", "data": [
-            {"id": "Qwen4-35B-A3B-MLX-4bit", "object": "model", "owned_by": "omlx",
+            {"id": "local/Qwen4-35B-A3B-GGUF", "object": "model", "owned_by": "splash",
              "model_type": "vlm", "max_model_len": 200000},
-            {"id": "Inkling-2-Mini-DFlash2", "object": "model", "owned_by": "omlx",
+            {"id": "local/Inkling-2-Mini-GGUF", "object": "model", "owned_by": "splash",
              "model_type": "llm", "max_model_len": 1048576},
-            {"id": "embed-model", "object": "model", "owned_by": "omlx",
+            {"id": "embed-model", "object": "model", "owned_by": "splash",
              "model_type": "embedding"},
         ]})})
         models, source = sync_models.discover_models(base_url)
-        self.assertEqual([row["id"] for row in models], ["Qwen4-35B-A3B-MLX-4bit", "Inkling-2-Mini-DFlash2"])
+        self.assertEqual([row["id"] for row in models], ["local/Qwen4-35B-A3B-GGUF", "local/Inkling-2-Mini-GGUF"])
         self.assertEqual(models[0]["type"], "vlm")
         self.assertTrue(source.endswith("/v1/models"))
 
-    def test_skill_docs_include_omlx(self):
+    def test_discovers_generic_splash_model_alias(self):
+        base_url = self.serve({"/v1/models": (200, {"object": "list", "data": [
+            {"id": "splash_model", "object": "model", "owned_by": "splash"},
+            {"id": "local/Inkling-2-Mini-GGUF", "object": "model", "owned_by": "splash"},
+        ]})})
+        models, source = sync_models.discover_models(base_url)
+        self.assertEqual([row["id"] for row in models], ["splash_model", "local/Inkling-2-Mini-GGUF"])
+        self.assertTrue(source.endswith("/v1/models"))
+
+    def test_discover_splash_capabilities_and_context(self):
+        base_url = self.serve({"/v1/models": (200, {"object": "list", "data": [
+            {"id": "splash_model", "object": "model", "owned_by": "splash",
+             "max_model_len": 204800, "context_length": 204800,
+             "vision": False, "input_modalities": ["text"],
+             "reasoning": {"thinks": True, "efforts": ["low", "high", "xhigh"],
+                           "default": "high", "off": True}},
+            {"id": "vision-model", "object": "model", "owned_by": "splash",
+             "context_length": 131072, "vision": True,
+             "input_modalities": ["text", "image"],
+             "reasoning": {"thinks": False}},
+        ], "models": [
+            {"name": "splash_model", "description": "Splash resident model"},
+            {"name": "vision-model", "description": "Splash resident model"},
+        ]})})
+        models, _ = sync_models.discover_models(base_url)
+        self.assertEqual(models[0]["context"], 204800)
+        self.assertEqual(models[0]["input_modalities"], ["text"])
+        self.assertIs(models[0]["vision"], False)
+        self.assertTrue(models[0]["reasoning"])
+        self.assertEqual(models[0]["reasoning_efforts"], ["low", "high", "xhigh"])
+        self.assertTrue(models[0]["reasoning_off"])
+        self.assertEqual(models[1]["context"], 131072)
+        self.assertEqual(models[1]["input_modalities"], ["text", "image"])
+        self.assertIs(models[1]["vision"], True)
+        self.assertFalse(models[1]["reasoning"])
+
+    def test_sync_writes_splash_model_capabilities(self):
+        with TemporaryDirectory() as directory:
+            config_path = Path(directory) / "opencode.json"
+            config_path.write_text(json.dumps({"provider": {}}), encoding="utf-8")
+            pi_path = Path(directory) / "models.json"
+            pi_path.write_text(json.dumps({"providers": {}}), encoding="utf-8")
+            discovered = [{
+                "id": "splash_model",
+                "context": 204800,
+                "vision": False,
+                "input_modalities": ["text"],
+                "reasoning": True,
+                "reasoning_efforts": ["low", "high", "xhigh"],
+                "reasoning_off": True,
+            }]
+            with (
+                patch.object(sync_models, "find_config", return_value=config_path),
+                patch.object(
+                    sync_models,
+                    "discover_models",
+                    return_value=(discovered, "http://192.0.2.10:4321/v1/models"),
+                ),
+                patch.object(sync_models, "PI_CONFIG", pi_path),
+                patch.object(
+                    sync_models.sys,
+                    "argv",
+                    ["sync_ollama_models.py", "--endpoint", "splash=http://192.0.2.10:4321"],
+                ),
+            ):
+                sync_models.main()
+
+            updated = json.loads(config_path.read_text(encoding="utf-8"))
+            model = updated["provider"]["192.0.2.10-splash"]["models"]["splash_model"]
+            self.assertIs(model["attachment"], False)
+            self.assertEqual(model["modalities"], {"input": ["text"], "output": ["text"]})
+            self.assertEqual(model["limit"], {"context": 204800, "input": 172032, "output": 32768})
+            self.assertTrue(model["reasoning"])
+            self.assertEqual(model["variants"]["high"], {"reasoningEffort": "high"})
+            self.assertEqual(model["variants"]["none"], {"reasoningEffort": "none"})
+            self.assertNotIn("medium", model["variants"])
+
+            pi_updated = json.loads(pi_path.read_text(encoding="utf-8"))
+            pi_model = pi_updated["providers"]["splash"]["models"][0]
+            self.assertEqual(pi_model["id"], "splash_model")
+            self.assertTrue(pi_model["reasoning"])
+            self.assertEqual(pi_model["input"], ["text"])
+            self.assertEqual(pi_model["contextWindow"], 204800)
+            self.assertEqual(pi_model["maxTokens"], 32768)
+
+    def test_sync_updates_splash_reasoning_variants_dynamically(self):
+        with TemporaryDirectory() as directory:
+            config_path = Path(directory) / "opencode.json"
+            config_path.write_text(json.dumps({
+                "provider": {
+                    "192.0.2.10-splash": {
+                        "name": "192.0.2.10 Splash",
+                        "npm": "@ai-sdk/openai-compatible",
+                        "options": {"baseURL": "http://192.0.2.10:4321/v1"},
+                        "models": {
+                            "splash_model": {
+                                "name": "My Splash",
+                                "attachment": False,
+                                "modalities": {"input": ["text"], "output": ["text"]},
+                                "reasoning": True,
+                                "variants": {
+                                    "none": {"reasoningEffort": "none"},
+                                    "low": {"reasoningEffort": "low"},
+                                    "high": {"reasoningEffort": "high"},
+                                    "xhigh": {"reasoningEffort": "xhigh"},
+                                },
+                                "limit": {"context": 204800, "input": 172032, "output": 32768},
+                            }
+                        },
+                    }
+                },
+            }), encoding="utf-8")
+            discovered = [{
+                "id": "splash_model",
+                "context": 262144,
+                "vision": True,
+                "input_modalities": ["text", "image"],
+                "reasoning": True,
+                "reasoning_efforts": ["minimal", "low", "medium", "high", "xhigh"],
+                "reasoning_off": True,
+            }]
+            with (
+                patch.object(sync_models, "find_config", return_value=config_path),
+                patch.object(
+                    sync_models,
+                    "discover_models",
+                    return_value=(discovered, "http://192.0.2.10:4321/v1/models"),
+                ),
+                patch.object(sync_models, "PI_CONFIG", Path(directory) / "missing-pi-models.json"),
+                patch.object(
+                    sync_models.sys,
+                    "argv",
+                    ["sync_ollama_models.py", "--endpoint", "splash=http://192.0.2.10:4321"],
+                ),
+            ):
+                sync_models.main()
+
+            updated = json.loads(config_path.read_text(encoding="utf-8"))
+            model = updated["provider"]["192.0.2.10-splash"]["models"]["splash_model"]
+            self.assertEqual(model["name"], "My Splash")
+            self.assertIs(model["attachment"], True)
+            self.assertEqual(model["modalities"], {"input": ["text", "image"], "output": ["text"]})
+            self.assertEqual(
+                set(model["variants"]),
+                {"none", "minimal", "low", "medium", "high", "xhigh"},
+            )
+            self.assertEqual(model["limit"], {"context": 262144, "input": 229376, "output": 32768})
+
+    def test_skill_docs_include_splash(self):
         repository_root = SCRIPT.parents[1]
         skill_lower = " ".join((repository_root / "SKILL.md").read_text(encoding="utf-8").lower().split())
         readme_lower = " ".join((repository_root / "README.md").read_text(encoding="utf-8").lower().split())
-        self.assertIn("| `4321` | omlx | `<host>-omlx` | `<host> omlx` |", skill_lower)
-        self.assertIn("| `4321` | omlx | `<host>-omlx` | `<host> omlx` |", readme_lower)
+        self.assertIn("| `4321` | splash | `<host>-splash` | `<host> splash` |", skill_lower)
+        self.assertIn("| `4321` | splash | `<host>-splash` | `<host> splash` |", readme_lower)
+        self.assertNotIn("omlx", skill_lower)
+        self.assertNotIn("omlx", readme_lower)
+
+    def test_skill_docs_document_splash_generic_model_alias(self):
+        repository_root = SCRIPT.parents[1]
+        skill_lower = " ".join((repository_root / "SKILL.md").read_text(encoding="utf-8").lower().split())
+        readme_lower = " ".join((repository_root / "README.md").read_text(encoding="utf-8").lower().split())
+        for text in (skill_lower, readme_lower):
+            self.assertIn("served-model-name", text)
+            self.assertIn("splash_model", text)
 
 
 if __name__ == "__main__":

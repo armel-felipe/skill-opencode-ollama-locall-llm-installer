@@ -22,12 +22,12 @@ DEFAULT_LM_STUDIO_URL = "http://localhost:1234"
 OLLAMA_PORT = 11434
 LM_STUDIO_PORT = 1234
 LLAMA_CPP_PORT = 18080
-OMLX_PORT = 4321
+SPLASH_PORT = 4321
 LOCAL_SERVICES_BY_PORT = {
     LM_STUDIO_PORT: ("lmstudio", "Lmstudio"),
     OLLAMA_PORT: ("ollama", "Ollama"),
     LLAMA_CPP_PORT: ("llamacpp", "Llamacpp"),
-    OMLX_PORT: ("omlx", "Omlx"),
+    SPLASH_PORT: ("splash", "Splash"),
 }
 
 
@@ -48,7 +48,7 @@ def default_endpoints(
         if host:
             endpoints[f"{label}-ollama"] = f"http://{host}:{OLLAMA_PORT}"
             endpoints[f"{label}-lmstudio"] = f"http://{host}:{LM_STUDIO_PORT}"
-            endpoints[f"{label}-omlx"] = f"http://{host}:{OMLX_PORT}"
+            endpoints[f"{label}-splash"] = f"http://{host}:{SPLASH_PORT}"
     if llamacpp_host:
         endpoints["llamacpp"] = f"http://{llamacpp_host}:{LLAMA_CPP_PORT}"
     return endpoints
@@ -268,6 +268,48 @@ def sync_pi_config(
     return True
 
 
+def _opencode_variants(model: dict) -> dict | None:
+    efforts = model.get("reasoning_efforts")
+    if not isinstance(efforts, list) or not efforts:
+        return None
+    variants = {}
+    if model.get("reasoning_off") is not False:
+        variants["none"] = {"reasoningEffort": "none"}
+    for effort in efforts:
+        if isinstance(effort, str) and effort:
+            variants[effort] = {"reasoningEffort": effort}
+    return variants or None
+
+
+def _apply_opencode_model_metadata(entry: dict, model: dict) -> None:
+    inputs = model.get("input_modalities")
+    if not isinstance(inputs, list) or not inputs:
+        vision = model.get("vision")
+        if isinstance(vision, bool):
+            inputs = ["text", "image"] if vision else ["text"]
+    if isinstance(inputs, list) and inputs:
+        entry["attachment"] = "image" in inputs
+        entry["modalities"] = {"input": list(inputs), "output": ["text"]}
+    reasoning = model.get("reasoning")
+    if isinstance(reasoning, bool):
+        entry["reasoning"] = reasoning
+        if not reasoning:
+            entry.pop("variants", None)
+    variants = _opencode_variants(model)
+    if variants:
+        entry["variants"] = variants
+    elif "reasoning_efforts" in model:
+        entry.pop("variants", None)
+    ctx = model.get("context")
+    if isinstance(ctx, int) and not isinstance(ctx, bool) and ctx > 0:
+        output = min(32768, max(1, ctx // 4))
+        entry["limit"] = {
+            "context": ctx,
+            "input": max(1, ctx - output),
+            "output": output,
+        }
+
+
 def update_opencode_provider(
     config: dict,
     provider_name: str,
@@ -311,6 +353,7 @@ def update_opencode_provider(
                 limit["output"] = max(1, ctx // 4)
             entry["limit"] = limit
         entry.setdefault("name", model_id)
+        _apply_opencode_model_metadata(entry, model)
         new_models[model_id] = entry
     provider["models"] = new_models
     # Never keep a whitelist: it would hide models the endpoint reports.
@@ -500,7 +543,7 @@ def _rows_from_payload(payload) -> list | None:
         return payload
     if not isinstance(payload, dict):
         return None
-    for key in ("models", "data"):
+    for key in ("data", "models"):
         if key in payload:
             rows = payload[key]
             if rows is None:
@@ -531,6 +574,34 @@ def _normalize_model(row) -> dict | None:
     status = row.get("status") or row.get("state")
     if isinstance(status, str) and status.strip():
         entry["status"] = status.strip()
+    for field in ("max_model_len", "context_length", "max_context_length", "max_context"):
+        value = row.get(field)
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            entry["context"] = value
+            break
+    inputs = row.get("input_modalities")
+    if isinstance(inputs, list) and inputs and all(isinstance(item, str) for item in inputs):
+        entry["input_modalities"] = list(dict.fromkeys(inputs))
+    vision = row.get("vision")
+    if isinstance(vision, bool):
+        entry["vision"] = vision
+        entry.setdefault(
+            "input_modalities", ["text", "image"] if vision else ["text"]
+        )
+    reasoning = row.get("reasoning")
+    if isinstance(reasoning, bool):
+        entry["reasoning"] = reasoning
+    elif isinstance(reasoning, dict):
+        thinks = reasoning.get("thinks")
+        efforts = reasoning.get("efforts")
+        if isinstance(thinks, bool):
+            entry["reasoning"] = thinks
+        elif isinstance(efforts, list) and efforts:
+            entry["reasoning"] = True
+        if isinstance(efforts, list) and all(isinstance(item, str) for item in efforts):
+            entry["reasoning_efforts"] = list(efforts)
+        if isinstance(reasoning.get("off"), bool):
+            entry["reasoning_off"] = reasoning["off"]
     return entry
 
 
@@ -539,7 +610,7 @@ def discover_models(base_url: str, api_key: str | None = None) -> tuple[list[dic
 
     Tries the native paths first (LM Studio ``/api/v1/models``, Ollama
     ``/api/tags``, llama.cpp router ``/models``) and falls back to the
-    OpenAI-compatible ``/v1/models`` (also used by OMLX). The llama.cpp router ``/models`` path is
+    OpenAI-compatible ``/v1/models`` (also used by Splash). The llama.cpp router ``/models`` path is
     preferred over ``/v1/models`` because it lists every registered model,
     including ones not currently loaded in memory.
     Returns ``(models, source_url_or_error)``.
@@ -612,17 +683,17 @@ def _host_endpoints(host: str) -> dict[str, str]:
         f"{value}-ollama": f"http://{value}:{OLLAMA_PORT}",
         f"{value}-lmstudio": f"http://{value}:{LM_STUDIO_PORT}",
         f"{value}-llamacpp": f"http://{value}:{LLAMA_CPP_PORT}",
-        f"{value}-omlx": f"http://{value}:{OMLX_PORT}",
+        f"{value}-splash": f"http://{value}:{SPLASH_PORT}",
     }
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Discover models on any Ollama/LM Studio/llama.cpp/OMLX endpoint and sync them into OpenCode and pi-agent."
+        description="Discover models on any Ollama/LM Studio/llama.cpp/Splash endpoint and sync them into OpenCode and pi-agent."
     )
     parser.add_argument(
         "--host", action="append", metavar="HOST[:PORT]",
-        help=f"host or host:port to probe (Ollama :11434, LM Studio :1234, llama.cpp :{LLAMA_CPP_PORT}, OMLX :{OMLX_PORT}); repeatable",
+        help=f"host or host:port to probe (Ollama :11434, LM Studio :1234, llama.cpp :{LLAMA_CPP_PORT}, Splash :{SPLASH_PORT}); repeatable",
     )
     parser.add_argument(
         "--mac-host", type=parse_host,
@@ -768,6 +839,7 @@ def main() -> None:
             prior = existing.get(model["id"])
             entry = dict(prior) if isinstance(prior, dict) else {}
             entry.setdefault("name", model["id"])
+            _apply_opencode_model_metadata(entry, model)
             updated[model["id"]] = entry
         provider["models"] = updated
 
@@ -789,13 +861,43 @@ def main() -> None:
                     row.get("id"): row for row in old_models
                     if isinstance(row, dict) and isinstance(row.get("id"), str)
                 } if isinstance(old_models, list) else {}
-                provider["models"] = [
-                    old_by_id.get(model["id"], {
-                        "id": model["id"], "name": model["id"],
-                        "reasoning": False, "input": ["text"],
-                    })
-                    for model in models
-                ]
+                synced_models = []
+                for model in models:
+                    old = old_by_id.get(model["id"])
+                    entry = dict(old) if isinstance(old, dict) else {
+                        "id": model["id"],
+                        "name": model["id"],
+                        "reasoning": False,
+                        "input": ["text"],
+                    }
+                    inputs = model.get("input_modalities")
+                    if not isinstance(inputs, list) or not inputs:
+                        vision = model.get("vision")
+                        if isinstance(vision, bool):
+                            inputs = ["text", "image"] if vision else ["text"]
+                    if isinstance(inputs, list) and inputs:
+                        entry["input"] = [item for item in inputs if item in ("text", "image")] or ["text"]
+                    reasoning = model.get("reasoning")
+                    if isinstance(reasoning, bool):
+                        entry["reasoning"] = reasoning
+                        if reasoning:
+                            efforts = model.get("reasoning_efforts")
+                            if isinstance(efforts, list) and efforts:
+                                thinking_map = {}
+                                if model.get("reasoning_off") is not False:
+                                    thinking_map["off"] = "none"
+                                for effort in efforts:
+                                    if isinstance(effort, str) and effort:
+                                        thinking_map[effort] = effort
+                                entry["thinkingLevelMap"] = thinking_map
+                        else:
+                            entry.pop("thinkingLevelMap", None)
+                    ctx = model.get("context")
+                    if isinstance(ctx, int) and not isinstance(ctx, bool) and ctx > 0:
+                        entry["contextWindow"] = ctx
+                        entry["maxTokens"] = min(32768, max(1, ctx // 4))
+                    synced_models.append(entry)
+                provider["models"] = synced_models
             PI_CONFIG.write_text(json.dumps(pi_config, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
             print(f"updated {PI_CONFIG}")
         except (OSError, json.JSONDecodeError) as exc:

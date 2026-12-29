@@ -9,7 +9,7 @@ description: >-
 
 # locall-llm-installer
 
-Manage local Ollama, LM Studio, llama.cpp, and OMLX providers in OpenCode. Use the
+Manage local Ollama, LM Studio, llama.cpp, and Splash providers in OpenCode. Use the
 configured `host:port` as the source of truth for local service identity; do not
 guess from provider labels or model IDs.
 
@@ -24,10 +24,10 @@ explicit port determines the service:
 | `1234` | LM Studio | `<host>-lmstudio` | `<host> Lmstudio` |
 | `11434` | Ollama | `<host>-ollama` | `<host> Ollama` |
 | `18080` | llama.cpp | `<host>-llamacpp` | `<host> Llamacpp` |
-| `4321` | OMLX | `<host>-omlx` | `<host> Omlx` |
+| `4321` | Splash | `<host>-splash` | `<host> Splash` |
 
-For example, `http://100.87.71.48:1234/v1` must be represented by key
-`100.87.71.48-lmstudio` and display name `100.87.71.48 Lmstudio`.
+For example, `http://192.0.2.10:1234/v1` must be represented by key
+`192.0.2.10-lmstudio` and display name `192.0.2.10 Lmstudio`.
 
 Apply these rules rigidly:
 
@@ -76,7 +76,7 @@ The bundled script `scripts/sync_ollama_models.py` discovers model IDs from:
 - Ollama `GET /api/tags` on port `11434`
 - LM Studio `GET /api/v1/models` on port `1234`
 - llama.cpp router `GET /models` on port `18080`
-- OMLX OpenAI-compatible `GET /v1/models` on port `4321`
+- Splash OpenAI-compatible `GET /v1/models` on port `4321`
 - OpenAI-compatible `GET /v1/models` as a fallback
 
 Use `--list` first when a live inventory is requested. It makes API requests but
@@ -103,6 +103,31 @@ Repeat `--host` or `--endpoint` for multiple endpoints. Known default ports are
 expanded to all supported services. `--mac-host`, `--games-host`, and
 `--llamacpp-host` are compatibility aliases. Use `LOCAL_LLM_API_KEY` for
 optional bearer authentication. The script never starts servers.
+
+### Splash generic model alias
+
+Splash on port `4321` serves one loaded model at a time, so its reported model ID
+changes when you switch models in the app (for example
+`local/Inkling-2-Mini-GGUF`). To call it through one stable generic model ID while
+the server is running, add an alias in Splash with `--served-model-name` (for
+example `splash_model`) and enable `--announce-served-name` so `/v1/models` lists
+`splash_model` first. In the app, open Launch Options → API Settings → Aliases,
+add `splash_model`, then turn on Return first alias. Requests naming
+`splash_model` are accepted for whichever model is loaded. The canonical OpenCode
+provider key remains `<host>-splash`; the sync writes the model IDs that
+`/v1/models` reports.
+
+OpenAI-compatible model rows also carry context (`context_length` or
+`max_model_len`), input modalities (`input_modalities` / `vision`), and
+`reasoning` (`efforts`, `off`). On each sync, when the endpoint reports them,
+the sync applies them to OpenCode (`modalities`, `attachment`, `limit`,
+`reasoning`, `variants`) and Pi (`input`, `reasoning`, `thinkingLevelMap`,
+`contextWindow`, `maxTokens`), replacing stale capability values on existing
+entries while preserving model names and unrelated custom settings. Splash
+reports the real efforts of the model it currently serves, so switching the
+loaded model and syncing again updates the variants (for example `none`,
+`low`, `high`, `xhigh` for Qwen4). A text-only Splash model is written as
+`attachment: false` with `input: ["text"]`; never infer vision support for it.
 
 The sync command also updates matching providers in `~/.pi/agent/models.json`
 when that file exists. Offline canonicalization is scoped to OpenCode and never
