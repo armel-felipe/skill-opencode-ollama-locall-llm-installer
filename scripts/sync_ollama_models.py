@@ -346,14 +346,9 @@ def _apply_opencode_model_metadata(entry: dict, model: dict) -> None:
             entry["variants"] = variants
         elif "reasoning_efforts" in model:
             entry.pop("variants", None)
-    ctx = model.get("context")
-    if isinstance(ctx, int) and not isinstance(ctx, bool) and ctx > 0:
-        output = min(32768, max(1, ctx // 4))
-        entry["limit"] = {
-            "context": ctx,
-            "input": max(1, ctx - output),
-            "output": output,
-        }
+    # Local models must not carry OpenCode `limit` metadata; each client
+    # derives/uses its own defaults instead.
+    entry.pop("limit", None)
 
 
 def update_opencode_provider(
@@ -389,15 +384,7 @@ def update_opencode_provider(
         entry = existing.get(model_id, {})
         if not isinstance(entry, dict):
             entry = {}
-        ctx = model.get("context")
-        if isinstance(ctx, int) and ctx > 0:
-            limit = entry.get("limit")
-            if not isinstance(limit, dict):
-                limit = {}
-            limit["context"] = ctx
-            if not isinstance(limit.get("output"), (int, float)) or limit["output"] <= 0:
-                limit["output"] = max(1, ctx // 4)
-            entry["limit"] = limit
+        entry.pop("limit", None)
         entry.setdefault("name", model_id)
         _apply_opencode_model_metadata(entry, model)
         new_models[model_id] = entry

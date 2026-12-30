@@ -488,6 +488,7 @@ class GlobalSyncModelsTests(unittest.TestCase):
         models = config["provider"]["local"]["models"]
         self.assertEqual(set(models), {"still-installed", "new-model"})
         self.assertEqual(models["still-installed"]["name"], "Custom name")
+        self.assertNotIn("limit", models["still-installed"])
         self.assertEqual(models["new-model"]["name"], "new-model")
 
     def test_empty_snapshot_clears_only_queried_provider_models(self):
@@ -910,7 +911,7 @@ class GlobalSyncModelsTests(unittest.TestCase):
             model = updated["provider"]["192.0.2.10-splash"]["models"]["splash_model"]
             self.assertIs(model["attachment"], False)
             self.assertEqual(model["modalities"], {"input": ["text"], "output": ["text"]})
-            self.assertEqual(model["limit"], {"context": 204800, "input": 172032, "output": 32768})
+            self.assertNotIn("limit", model)
             self.assertTrue(model["reasoning"])
             self.assertEqual(model["variants"]["high"], {"reasoningEffort": "high"})
             self.assertEqual(model["variants"]["none"], {"reasoningEffort": "none"})
@@ -1093,7 +1094,7 @@ class GlobalSyncModelsTests(unittest.TestCase):
                 set(model["variants"]),
                 {"none", "minimal", "low", "medium", "high", "xhigh"},
             )
-            self.assertEqual(model["limit"], {"context": 262144, "input": 229376, "output": 32768})
+            self.assertNotIn("limit", model)
 
     def test_docs_explain_sync_purpose_and_both_ways(self):
         repository_root = SCRIPT.parents[1]

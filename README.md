@@ -47,9 +47,11 @@ Splash serves one loaded model at a time:
 - Switching models in the Splash app changes the served model ID (for example
   `local/<model>`), context, modalities, and reasoning efforts.
 - The sync refreshes those capability fields on every run: OpenCode
-  `modalities`, `attachment`, `limit`, `reasoning`, and `variants`, plus Pi
+  `modalities`, `attachment`, `reasoning`, and `variants`, plus Pi
   `input`, `reasoning`, `thinkingLevelMap`, `contextWindow`, and `maxTokens`.
-  Model names and unrelated custom settings are preserved.
+  It never writes OpenCode `limit` on local models and removes any existing
+  `limit` from synced model entries. Model names and unrelated custom settings
+  are preserved.
 - Reasoning variants come from the real `reasoning.efforts` reported by Splash,
   with `none` added when `reasoning.off` is true (for example `none`, `low`,
   `high`, `xhigh`).

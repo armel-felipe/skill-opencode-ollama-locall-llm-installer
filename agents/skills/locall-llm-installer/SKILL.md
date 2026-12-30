@@ -47,6 +47,8 @@ Apply these rules rigidly:
    a usable base URL and their settings alone. These rules do not classify every
    arbitrary `host:port` URL as a supported local service.
 7. Never start a server, load a model, or pull a model to make an API respond.
+8. Never write OpenCode `limit` blocks on local models during sync; remove any
+   existing `limit` from synced model entries.
 
 ## Offline cleanup
 
@@ -146,10 +148,12 @@ per-effort maps (`variants` and `thinkingLevelMap`) so each client can use its
 own defaults; an explicit reasoning-support boolean from the engine is
 preserved. The sync prints a visible fallback warning in both `--list` and
 write mode. If the model list endpoint itself is unavailable or invalid,
-existing provider models and metadata remain untouched. Context
-(`context_length` or `max_model_len`) and input modalities (`input_modalities` /
-`vision`) continue to update when reported, while model names and unrelated
-custom settings are preserved.
+existing provider models and metadata remain untouched. Input modalities
+(`input_modalities` / `vision`) continue to update when reported, while model
+names and unrelated custom settings are preserved. The sync never writes
+OpenCode `limit` on local models and removes any existing `limit` from synced
+model entries; context data may still be written to pi-agent as
+`contextWindow` / `maxTokens`.
 Splash reports the real efforts of the model it currently serves, so switching
 the loaded model and syncing again updates the variants (for example `none`,
 `low`, `high`, `xhigh` for Qwen4). A text-only Splash model is written as
