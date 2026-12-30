@@ -81,7 +81,8 @@ The bundled script `scripts/sync_ollama_models.py` discovers model IDs from:
 
 Reasoning options are discovered through each engine's native model metadata:
 
-- LM Studio `reasoning.allowed_options` from `GET /api/v1/models`.
+- LM Studio `capabilities.reasoning.allowed_options` (or legacy top-level
+  `reasoning.allowed_options`) from `GET /api/v1/models`.
 - Ollama `thinking.values` from a read-only `POST /api/show` for each model.
 - llama.cpp `chat_template_caps.reasoning_effort_levels` from
   `GET /props?model=<url-encoded-id>&autoload=false`.
@@ -152,8 +153,10 @@ the loaded model and syncing again updates the variants (for example `none`,
 `attachment: false` with `input: ["text"]`; never infer vision support for it.
 
 The sync command also updates matching providers in `~/.pi/agent/models.json`
-when that file exists. Offline canonicalization is scoped to OpenCode and never
-modifies pi-agent.
+when that file exists. For supported local services, normal sync writes the
+canonical `<host>-<service>` provider key in pi-agent and removes stale pi
+aliases that point to the same host:port. Offline canonicalization is scoped to
+OpenCode and never modifies pi-agent.
 
 ## Configuration and install
 
