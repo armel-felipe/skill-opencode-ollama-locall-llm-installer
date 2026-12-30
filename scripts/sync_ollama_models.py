@@ -652,16 +652,35 @@ def _normalize_model(row) -> dict | None:
         if isinstance(value, int) and not isinstance(value, bool) and value > 0:
             entry["context"] = value
             break
+    capabilities = row.get("capabilities")
+    if not isinstance(capabilities, dict):
+        capabilities = {}
     inputs = row.get("input_modalities")
+    if not (
+        isinstance(inputs, list)
+        and inputs
+        and all(isinstance(item, str) for item in inputs)
+    ):
+        inputs = capabilities.get("input_modalities")
     if isinstance(inputs, list) and inputs and all(isinstance(item, str) for item in inputs):
         entry["input_modalities"] = list(dict.fromkeys(inputs))
     vision = row.get("vision")
+    if not isinstance(vision, bool):
+        capability_vision = capabilities.get("vision")
+        if isinstance(capability_vision, bool):
+            vision = capability_vision
+        else:
+            image_input = capabilities.get("image_input")
+            if isinstance(image_input, bool):
+                vision = image_input
     if isinstance(vision, bool):
         entry["vision"] = vision
         entry.setdefault(
             "input_modalities", ["text", "image"] if vision else ["text"]
         )
     reasoning = row.get("reasoning")
+    if not isinstance(reasoning, (bool, dict)):
+        reasoning = capabilities.get("reasoning")
     if isinstance(reasoning, bool):
         entry["reasoning"] = reasoning
     elif isinstance(reasoning, dict):

@@ -577,6 +577,29 @@ class GlobalSyncModelsTests(unittest.TestCase):
         self.assertTrue(model["reasoning_off"])
         self.assertEqual(model["reasoning_off_value"], "off")
 
+    def test_discovers_lm_studio_capabilities_reasoning_and_vision(self):
+        model = sync_models._normalize_model({
+            "key": "qwen/qwen3.8-27b",
+            "type": "llm",
+            "max_context_length": 262144,
+            "capabilities": {
+                "vision": True,
+                "reasoning": {
+                    "allowed_options": ["off", "low", "minimal", "high"],
+                    "default": "high",
+                },
+            },
+        })
+
+        self.assertEqual(model["context"], 262144)
+        self.assertTrue(model["vision"])
+        self.assertEqual(model["input_modalities"], ["text", "image"])
+        self.assertTrue(model["reasoning"])
+        self.assertEqual(model["reasoning_efforts"], ["low", "minimal", "high"])
+        self.assertTrue(model["reasoning_off"])
+        self.assertEqual(model["reasoning_off_value"], "off")
+        self.assertEqual(model["reasoning_default"], "high")
+
     def test_empty_lm_studio_reasoning_options_use_defaults_with_warning(self):
         base_url = self.serve({
             "/api/v1/models": (200, {"models": [{
