@@ -182,6 +182,36 @@ authoritative snapshot: model IDs missing from it are removed, and a valid
 empty list clears the provider's models, while an unavailable or invalid API
 response leaves the canonical provider's models untouched.
 
+### Per-model reasoning metadata
+
+After discovering the model IDs, the script enriches each model with reasoning
+options from the engine's native API:
+
+| Engine | Metadata request | Fields used |
+| --- | --- | --- |
+| LM Studio | `GET /api/v1/models` | `reasoning.allowed_options` (and `reasoning.default`, when present) |
+| Ollama | `POST /api/show` once per model | `capabilities` and `thinking.values` (and `thinking.default`, when present) |
+| llama.cpp | `GET /props?model=<url-encoded-id>&autoload=false` once per model | `chat_template_caps.reasoning_effort_levels` |
+| Splash | `GET /v1/models` | `reasoning.efforts` and `reasoning.off` |
+
+These requests inspect metadata only: the script does not load or generate with
+models. In particular, llama.cpp requests always set `autoload=false`.
+
+Reported values are written to OpenCode's `variants` and Pi's
+`thinkingLevelMap` using the engine's actual option names. For Ollama models
+that expose only a boolean thinking switch, the `true` option is represented as
+`on` and mapped to Ollama's compatible `low` effort; `false` is represented as
+the off choice.
+
+If a valid model-list snapshot has no usable reasoning options (including an
+empty options list or unavailable per-model metadata), and the engine has not
+explicitly reported reasoning as unsupported, both `--list` and write sync
+show a warning and remove stale per-effort maps so OpenCode and Pi can use
+their defaults. An explicit reasoning-support boolean is preserved; a model
+explicitly marked as not supporting reasoning stays disabled without a
+fallback warning. If the model-list endpoint itself is unavailable or invalid,
+the sync preserves that provider's existing models and metadata.
+
 The sync command also updates matching providers in `~/.pi/agent/models.json`
 when that file exists. Offline canonicalization is scoped to OpenCode and never
 modifies pi-agent.

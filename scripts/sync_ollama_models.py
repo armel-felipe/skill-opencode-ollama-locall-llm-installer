@@ -152,6 +152,23 @@ def fetch_json(url: str, api_key: str | None = None) -> dict:
     return payload
 
 
+def post_json(url: str, payload: dict, api_key: str | None = None) -> dict:
+    headers = {"Accept": "application/json", "Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=3) as response:
+        result = json.loads(response.read().decode("utf-8"))
+    if not isinstance(result, dict):
+        raise ValueError("response was not a JSON object")
+    return result
+
+
 def lm_studio_root(base_url: str) -> str:
     root = base_url.rstrip("/")
     return root[:-3] if root.endswith("/v1") else root
@@ -269,15 +286,24 @@ def sync_pi_config(
 
 
 def _opencode_variants(model: dict) -> dict | None:
+    if model.get("reasoning") is False or model.get("reasoning_fallback"):
+        return None
     efforts = model.get("reasoning_efforts")
-    if not isinstance(efforts, list) or not efforts:
+    if not isinstance(efforts, list):
+        efforts = []
+    if not efforts and not model.get("reasoning_off") and not model.get("reasoning_on"):
         return None
     variants = {}
-    if model.get("reasoning_off") is not False:
-        variants["none"] = {"reasoningEffort": "none"}
+    if model.get("reasoning_off"):
+        off_value = model.get("reasoning_off_value", "none")
+        variants[off_value] = {"reasoningEffort": off_value}
     for effort in efforts:
         if isinstance(effort, str) and effort:
             variants[effort] = {"reasoningEffort": effort}
+    if model.get("reasoning_on") and not efforts:
+        # Ollama's boolean-only thinking models accept the documented
+        # compatibility effort "low" as an on switch.
+        variants["on"] = {"reasoningEffort": "low"}
     return variants or None
 
 
@@ -290,16 +316,24 @@ def _apply_opencode_model_metadata(entry: dict, model: dict) -> None:
     if isinstance(inputs, list) and inputs:
         entry["attachment"] = "image" in inputs
         entry["modalities"] = {"input": list(inputs), "output": ["text"]}
-    reasoning = model.get("reasoning")
-    if isinstance(reasoning, bool):
-        entry["reasoning"] = reasoning
-        if not reasoning:
-            entry.pop("variants", None)
-    variants = _opencode_variants(model)
-    if variants:
-        entry["variants"] = variants
-    elif "reasoning_efforts" in model:
+    if model.get("reasoning_fallback"):
+        reasoning = model.get("reasoning")
+        if isinstance(reasoning, bool):
+            entry["reasoning"] = reasoning
+        else:
+            entry.pop("reasoning", None)
         entry.pop("variants", None)
+    else:
+        reasoning = model.get("reasoning")
+        if isinstance(reasoning, bool):
+            entry["reasoning"] = reasoning
+            if not reasoning:
+                entry.pop("variants", None)
+        variants = _opencode_variants(model)
+        if variants:
+            entry["variants"] = variants
+        elif "reasoning_efforts" in model:
+            entry.pop("variants", None)
     ctx = model.get("context")
     if isinstance(ctx, int) and not isinstance(ctx, bool) and ctx > 0:
         output = min(32768, max(1, ctx // 4))
@@ -553,6 +587,45 @@ def _rows_from_payload(payload) -> list | None:
     return None
 
 
+def _normalize_reasoning_options(options: list, default=None) -> dict:
+    """Normalize an engine's exact reasoning options without inventing levels."""
+    if not options:
+        return {}
+    efforts = []
+    off_value = None
+    reasoning_on = False
+    for option in options:
+        if isinstance(option, bool):
+            if option:
+                reasoning_on = True
+            else:
+                off_value = "none"
+            continue
+        if not isinstance(option, str) or not option.strip():
+            continue
+        value = option.strip()
+        if value.lower() in {"off", "none"}:
+            off_value = value
+        else:
+            efforts.append(value)
+            if value.lower() in {"on", "true"}:
+                reasoning_on = True
+
+    if not efforts and off_value is None and not reasoning_on:
+        return {}
+    result = {
+        "reasoning": bool(efforts or reasoning_on),
+        "reasoning_efforts": efforts,
+        "reasoning_off": off_value is not None,
+        "reasoning_on": reasoning_on,
+    }
+    if off_value is not None:
+        result["reasoning_off_value"] = off_value
+    if isinstance(default, (str, bool)):
+        result["reasoning_default"] = default
+    return result
+
+
 def _normalize_model(row) -> dict | None:
     if not isinstance(row, dict) or (row.get("type") or row.get("model_type")) == "embedding":
         return None
@@ -592,20 +665,72 @@ def _normalize_model(row) -> dict | None:
     if isinstance(reasoning, bool):
         entry["reasoning"] = reasoning
     elif isinstance(reasoning, dict):
-        thinks = reasoning.get("thinks")
-        efforts = reasoning.get("efforts")
-        if isinstance(thinks, bool):
-            entry["reasoning"] = thinks
-        elif isinstance(efforts, list) and efforts:
-            entry["reasoning"] = True
-        if isinstance(efforts, list) and all(isinstance(item, str) for item in efforts):
-            entry["reasoning_efforts"] = list(efforts)
-        if isinstance(reasoning.get("off"), bool):
-            entry["reasoning_off"] = reasoning["off"]
+        allowed_options = reasoning.get("allowed_options")
+        if isinstance(allowed_options, list):
+            entry.update(
+                _normalize_reasoning_options(
+                    allowed_options,
+                    reasoning.get("default"),
+                )
+            )
+        else:
+            thinks = reasoning.get("thinks")
+            efforts = reasoning.get("efforts")
+            if isinstance(thinks, bool):
+                entry["reasoning"] = thinks
+            elif isinstance(efforts, list) and efforts:
+                entry["reasoning"] = True
+            if isinstance(efforts, list) and all(isinstance(item, str) for item in efforts):
+                entry["reasoning_efforts"] = list(efforts)
+            if isinstance(reasoning.get("off"), bool):
+                entry["reasoning_off"] = reasoning["off"]
+            if isinstance(reasoning.get("default"), (str, bool)):
+                entry["reasoning_default"] = reasoning["default"]
+
+    thinking = row.get("thinking")
+    if isinstance(thinking, dict) and isinstance(thinking.get("values"), list):
+        entry.update(
+            _normalize_reasoning_options(
+                thinking["values"],
+                thinking.get("default"),
+            )
+        )
     return entry
 
 
-def discover_models(base_url: str, api_key: str | None = None) -> tuple[list[dict], str | None]:
+def _copy_reasoning_metadata(target: dict, source: dict, source_name: str) -> bool:
+    fields = (
+        "reasoning",
+        "reasoning_efforts",
+        "reasoning_off",
+        "reasoning_off_value",
+        "reasoning_on",
+        "reasoning_default",
+    )
+    found = False
+    for field in fields:
+        if field in source:
+            target[field] = source[field]
+            found = True
+    if found:
+        target["reasoning_source"] = source_name
+    return found
+
+
+def _mark_reasoning_fallback(model: dict, reason: str) -> None:
+    if model.get("reasoning") is False:
+        return
+    if model.get("reasoning_efforts") or model.get("reasoning_on"):
+        return
+    model["reasoning_efforts"] = []
+    model["reasoning_fallback"] = reason
+
+
+def discover_models(
+    base_url: str,
+    api_key: str | None = None,
+    provider_hint: str = "",
+) -> tuple[list[dict], str | None]:
     """Query an endpoint the way its own API exposes models.
 
     Tries the native paths first (LM Studio ``/api/v1/models``, Ollama
@@ -640,8 +765,92 @@ def discover_models(base_url: str, api_key: str | None = None) -> tuple[list[dic
             if entry and entry["id"] not in seen:
                 seen.add(entry["id"])
                 models.append(entry)
+        source_path = urllib.parse.urlsplit(url).path
+        if source_path.endswith("/api/tags") and _looks_like_ollama(
+            provider_hint, base_url
+        ):
+            for model in models:
+                try:
+                    details = post_json(
+                        f"{root}/api/show",
+                        {"model": model["id"]},
+                        api_key,
+                    )
+                except (OSError, ValueError, urllib.error.HTTPError, urllib.error.URLError):
+                    _mark_reasoning_fallback(
+                        model, "Ollama /api/show unavailable for this model"
+                    )
+                    continue
+
+                capabilities = details.get("capabilities")
+                if isinstance(capabilities, list) and "thinking" not in capabilities:
+                    model["reasoning"] = False
+                    model["reasoning_source"] = "Ollama /api/show"
+                    continue
+                if isinstance(capabilities, list) and "thinking" in capabilities:
+                    model["reasoning"] = True
+                normalized = _normalize_model({"id": model["id"], **details})
+                if not _copy_reasoning_metadata(
+                    model, normalized or {}, "Ollama /api/show"
+                ):
+                    _mark_reasoning_fallback(
+                        model, "Ollama /api/show did not report thinking levels"
+                    )
+        elif (
+            source_path.endswith("/models")
+            and not source_path.endswith("/v1/models")
+            and _looks_like_llamacpp(provider_hint, base_url)
+        ):
+            for model in models:
+                props_query = urllib.parse.urlencode({
+                    "model": model["id"],
+                    "autoload": "false",
+                })
+                try:
+                    props = fetch_json(f"{root}/props?{props_query}", api_key)
+                except (OSError, ValueError, urllib.error.HTTPError, urllib.error.URLError):
+                    _mark_reasoning_fallback(
+                        model,
+                        "llama.cpp /props unavailable with autoload disabled",
+                    )
+                    continue
+                caps = props.get("chat_template_caps")
+                if isinstance(caps, dict) and isinstance(
+                    caps.get("supports_reasoning_effort"), bool
+                ):
+                    model["reasoning"] = caps["supports_reasoning_effort"]
+                    model["reasoning_source"] = "llama.cpp /props"
+                levels = caps.get("reasoning_effort_levels") if isinstance(caps, dict) else None
+                if isinstance(levels, list) and levels:
+                    normalized = _normalize_model({
+                        "id": model["id"],
+                        "reasoning": {"allowed_options": levels},
+                    })
+                    _copy_reasoning_metadata(
+                        model, normalized or {}, "llama.cpp /props"
+                    )
+                else:
+                    _mark_reasoning_fallback(
+                        model,
+                        "llama.cpp /props did not report reasoning levels",
+                    )
+
+        for model in models:
+            if "reasoning_source" not in model and "reasoning_fallback" not in model:
+                efforts = model.get("reasoning_efforts")
+                has_reasoning_metadata = (
+                    isinstance(model.get("reasoning"), bool)
+                    or (isinstance(efforts, list) and bool(efforts))
+                    or model.get("reasoning_off") is True
+                )
+                if has_reasoning_metadata:
+                    model["reasoning_source"] = url
+                else:
+                    _mark_reasoning_fallback(
+                        model, f"{source_path} did not report reasoning options"
+                    )
         # The first successfully parsed API response is the authoritative
-        # snapshot, including an empty list. Do not fall through to another
+        # snapshot, including a valid empty list. Do not fall through to another
         # endpoint shape and accidentally preserve stale models.
         return models, url
     return [], None
@@ -669,6 +878,15 @@ def _looks_like_llamacpp(name: str, url: str) -> bool:
         return False
 
 
+def _looks_like_ollama(name: str, url: str) -> bool:
+    if "ollama" in name.lower():
+        return True
+    try:
+        return urllib.parse.urlsplit(url).port == OLLAMA_PORT
+    except ValueError:
+        return False
+
+
 def _host_endpoints(host: str) -> dict[str, str]:
     """Expand a bare host (or host:port) into named endpoints."""
     value = host.strip()
@@ -685,6 +903,32 @@ def _host_endpoints(host: str) -> dict[str, str]:
         f"{value}-llamacpp": f"http://{value}:{LLAMA_CPP_PORT}",
         f"{value}-splash": f"http://{value}:{SPLASH_PORT}",
     }
+
+
+def _reasoning_summary(model: dict) -> str:
+    fallback = model.get("reasoning_fallback")
+    if isinstance(fallback, str) and fallback:
+        return (
+            "  [WARNING: reasoning fallback: OpenCode defaults; "
+            f"Pi agent defaults when configured ({fallback})]"
+        )
+    if model.get("reasoning") is False:
+        return "  [reasoning: not supported]"
+    options = []
+    if model.get("reasoning_off"):
+        options.append(model.get("reasoning_off_value", "none"))
+    efforts = model.get("reasoning_efforts")
+    if isinstance(efforts, list):
+        options.extend(item for item in efforts if isinstance(item, str) and item)
+    if model.get("reasoning_on") and not efforts:
+        options.append("on")
+    source = model.get("reasoning_source")
+    if options:
+        suffix = f"  [reasoning options: {', '.join(options)}"
+        if isinstance(source, str) and source:
+            suffix += f"; source: {source}"
+        return suffix + "]"
+    return ""
 
 
 def main() -> None:
@@ -771,7 +1015,7 @@ def main() -> None:
         if _looks_like_llamacpp(name, base_url):
             health = check_health(base_url, api_key)
             print(f"health {name}: {health or 'unreachable'}")
-        models, source = discover_models(base_url, api_key)
+        models, source = discover_models(base_url, api_key, name)
         if source is None:
             print(f"skip {name}: no valid model-list response ({base_url})", file=sys.stderr)
             continue
@@ -785,6 +1029,7 @@ def main() -> None:
                 suffix += f"  ({label})"
             if status:
                 suffix += f"  [{status}]"
+            suffix += _reasoning_summary(model)
             print(f"  - {model['id']}{suffix}")
 
     if args.list:
@@ -878,18 +1123,30 @@ def main() -> None:
                     if isinstance(inputs, list) and inputs:
                         entry["input"] = [item for item in inputs if item in ("text", "image")] or ["text"]
                     reasoning = model.get("reasoning")
-                    if isinstance(reasoning, bool):
+                    if model.get("reasoning_fallback"):
+                        if isinstance(reasoning, bool):
+                            entry["reasoning"] = reasoning
+                        else:
+                            entry.pop("reasoning", None)
+                        entry.pop("thinkingLevelMap", None)
+                    elif isinstance(reasoning, bool):
                         entry["reasoning"] = reasoning
                         if reasoning:
                             efforts = model.get("reasoning_efforts")
-                            if isinstance(efforts, list) and efforts:
+                            if isinstance(efforts, list):
                                 thinking_map = {}
-                                if model.get("reasoning_off") is not False:
-                                    thinking_map["off"] = "none"
+                                if model.get("reasoning_off"):
+                                    off_value = model.get("reasoning_off_value", "none")
+                                    thinking_map[off_value] = off_value
                                 for effort in efforts:
                                     if isinstance(effort, str) and effort:
                                         thinking_map[effort] = effort
-                                entry["thinkingLevelMap"] = thinking_map
+                                if model.get("reasoning_on") and not efforts:
+                                    thinking_map["on"] = "low"
+                                if thinking_map:
+                                    entry["thinkingLevelMap"] = thinking_map
+                                else:
+                                    entry.pop("thinkingLevelMap", None)
                         else:
                             entry.pop("thinkingLevelMap", None)
                     ctx = model.get("context")

@@ -79,6 +79,19 @@ The bundled script `scripts/sync_ollama_models.py` discovers model IDs from:
 - Splash OpenAI-compatible `GET /v1/models` on port `4321`
 - OpenAI-compatible `GET /v1/models` as a fallback
 
+Reasoning options are discovered through each engine's native model metadata:
+
+- LM Studio `reasoning.allowed_options` from `GET /api/v1/models`.
+- Ollama `thinking.values` from a read-only `POST /api/show` for each model.
+- llama.cpp `chat_template_caps.reasoning_effort_levels` from
+  `GET /props?model=<url-encoded-id>&autoload=false`.
+- Splash `reasoning.efforts` and `reasoning.off` from `GET /v1/models`.
+
+The llama.cpp request must use `autoload=false`; never load a model to inspect
+its template. Ollama `/api/show` is also metadata-only and does not generate a
+response or load a model. Boolean-only Ollama thinking controls are represented
+as on/off choices, using Ollama's documented compatibility mapping for `low`.
+
 When the user invokes `@locall-llm-installer` (or asks to sync, update, list, or
 clean local providers), run the bundled script yourself in the terminal from
 this skill's base directory (`python3 scripts/sync_ollama_models.py ...`); do
@@ -122,15 +135,19 @@ add `splash_model`, then turn on Return first alias. Requests naming
 provider key remains `<host>-splash`; the sync writes the model IDs that
 `/v1/models` reports.
 
-OpenAI-compatible model rows also carry context (`context_length` or
-`max_model_len`), input modalities (`input_modalities` / `vision`), and
-`reasoning` (`efforts`, `off`). On each sync, when the endpoint reports them,
-the sync applies them to OpenCode (`modalities`, `attachment`, `limit`,
-`reasoning`, `variants`) and Pi (`input`, `reasoning`, `thinkingLevelMap`,
-`contextWindow`, `maxTokens`), replacing stale capability values on existing
-entries while preserving model names and unrelated custom settings. Splash
-reports the real efforts of the model it currently serves, so switching the
-loaded model and syncing again updates the variants (for example `none`,
+On each sync, reported reasoning options are written to OpenCode variants and
+Pi's `thinkingLevelMap` using the engine's actual values. If a valid model
+snapshot contains no reasoning levels for a model, the sync removes explicit
+per-effort maps (`variants` and `thinkingLevelMap`) so each client can use its
+own defaults; an explicit reasoning-support boolean from the engine is
+preserved. The sync prints a visible fallback warning in both `--list` and
+write mode. If the model list endpoint itself is unavailable or invalid,
+existing provider models and metadata remain untouched. Context
+(`context_length` or `max_model_len`) and input modalities (`input_modalities` /
+`vision`) continue to update when reported, while model names and unrelated
+custom settings are preserved.
+Splash reports the real efforts of the model it currently serves, so switching
+the loaded model and syncing again updates the variants (for example `none`,
 `low`, `high`, `xhigh` for Qwen4). A text-only Splash model is written as
 `attachment: false` with `input: ["text"]`; never infer vision support for it.
 

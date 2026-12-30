@@ -1,7 +1,9 @@
 import importlib.util
+import io
 import json
 import threading
 import unittest
+from contextlib import redirect_stdout
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,20 +17,37 @@ spec.loader.exec_module(sync_models)
 
 
 class GlobalSyncModelsTests(unittest.TestCase):
-    def serve(self, routes, expected_auth=None):
+    def serve(self, routes, expected_auth=None, request_log=None):
         class Handler(BaseHTTPRequestHandler):
-            def do_GET(self):
+            def respond(self, method, request_body=None):
                 if expected_auth and self.headers.get("Authorization") != expected_auth:
                     self.send_response(401)
                     self.end_headers()
                     return
-                status, payload = routes.get(self.path, (404, {"error": "not found"}))
+                if request_log is not None:
+                    request_log.append((method, self.path, request_body))
+                route = routes.get((method, self.path), routes.get(self.path))
+                if route is None:
+                    status, payload = 404, {"error": "not found"}
+                elif callable(route):
+                    status, payload = route(request_body)
+                else:
+                    status, payload = route
                 body = json.dumps(payload).encode()
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+
+            def do_GET(self):
+                self.respond("GET")
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(length)
+                request_body = json.loads(raw.decode("utf-8")) if raw else None
+                self.respond("POST", request_body)
 
             def log_message(self, *_args):
                 pass
@@ -543,6 +562,248 @@ class GlobalSyncModelsTests(unittest.TestCase):
         self.assertIs(models[1]["vision"], True)
         self.assertFalse(models[1]["reasoning"])
 
+    def test_discovers_lm_studio_reasoning_allowed_options(self):
+        model = sync_models._normalize_model({
+            "key": "openai/gpt-oss-20b",
+            "type": "llm",
+            "reasoning": {
+                "allowed_options": ["off", "on", "low", "medium", "high"],
+                "default": "medium",
+            },
+        })
+
+        self.assertTrue(model["reasoning"])
+        self.assertEqual(model["reasoning_efforts"], ["on", "low", "medium", "high"])
+        self.assertTrue(model["reasoning_off"])
+        self.assertEqual(model["reasoning_off_value"], "off")
+
+    def test_empty_lm_studio_reasoning_options_use_defaults_with_warning(self):
+        base_url = self.serve({
+            "/api/v1/models": (200, {"models": [{
+                "key": "text-model",
+                "type": "llm",
+                "reasoning": {"allowed_options": []},
+            }]}),
+        })
+
+        models, _ = sync_models.discover_models(base_url, provider_hint="lmstudio")
+
+        self.assertNotIn("reasoning", models[0])
+        self.assertTrue(models[0]["reasoning_fallback"])
+
+    def test_unusable_lm_studio_reasoning_options_use_defaults_with_warning(self):
+        base_url = self.serve({
+            "/api/v1/models": (200, {"models": [{
+                "key": "model",
+                "type": "llm",
+                "reasoning": {"allowed_options": [""]},
+            }]}),
+        })
+
+        models, _ = sync_models.discover_models(base_url, provider_hint="lmstudio")
+
+        self.assertTrue(models[0]["reasoning_fallback"])
+
+    def test_empty_splash_efforts_with_off_false_uses_defaults_with_warning(self):
+        base_url = self.serve({
+            "/v1/models": (200, {"data": [{
+                "id": "model",
+                "reasoning": {"efforts": [], "off": False},
+            }]}),
+        })
+
+        models, _ = sync_models.discover_models(base_url, provider_hint="splash")
+
+        self.assertTrue(models[0]["reasoning_fallback"])
+
+    def test_discovers_ollama_thinking_controls_for_each_model(self):
+        request_log = []
+
+        def show_model(body):
+            if body == {"model": "qwen3:8b"}:
+                return 200, {
+                    "capabilities": ["completion", "thinking"],
+                    "thinking": {
+                        "values": ["low", "medium", "high"],
+                        "default": "high",
+                    },
+                }
+            return 200, {"capabilities": ["completion", "thinking"]}
+
+        base_url = self.serve({
+            "/api/tags": (200, {"models": [
+                {"name": "qwen3:8b"},
+                {"name": "llama3.2:latest"},
+            ]}),
+            ("POST", "/api/show"): show_model,
+        }, request_log=request_log)
+
+        models, source = sync_models.discover_models(base_url, provider_hint="ollama")
+
+        self.assertTrue(source.endswith("/api/tags"))
+        self.assertEqual(models[0]["id"], "qwen3:8b")
+        self.assertTrue(models[0]["reasoning"])
+        self.assertEqual(models[0]["reasoning_efforts"], ["low", "medium", "high"])
+        self.assertEqual(models[0]["reasoning_default"], "high")
+        self.assertEqual(models[1]["reasoning_fallback"], "Ollama /api/show did not report thinking levels")
+        show_calls = [
+            body for method, path, body in request_log
+            if method == "POST" and path == "/api/show"
+        ]
+        self.assertEqual(show_calls, [
+            {"model": "qwen3:8b"},
+            {"model": "llama3.2:latest"},
+        ])
+        self.assertFalse(any("/models/load" in path for _, path, _ in request_log))
+
+    def test_discovers_ollama_boolean_thinking_toggle(self):
+        base_url = self.serve({
+            "/api/tags": (200, {"models": [{"name": "boolean-thinker"}]}),
+            ("POST", "/api/show"): (200, {
+                "capabilities": ["completion", "thinking"],
+                "thinking": {"values": [False, True], "default": True},
+            }),
+        })
+
+        models, _ = sync_models.discover_models(base_url, provider_hint="ollama")
+
+        self.assertTrue(models[0]["reasoning"])
+        self.assertTrue(models[0]["reasoning_off"])
+        self.assertTrue(models[0]["reasoning_on"])
+        self.assertEqual(models[0]["reasoning_efforts"], [])
+        self.assertEqual(models[0]["reasoning_off_value"], "none")
+
+    def test_discovers_llamacpp_efforts_without_autoloading_models(self):
+        request_log = []
+        model_id = "ggml-org/model:Q4_K_M"
+        props_path = "/props?model=ggml-org%2Fmodel%3AQ4_K_M&autoload=false"
+        base_url = self.serve({
+            "/models": (200, {"data": [{"id": model_id, "status": "loaded"}]}),
+            props_path: (200, {
+                "chat_template_caps": {
+                    "reasoning_effort_levels": ["minimal", "low", "medium", "high", "max"],
+                    "reasoning_effort_rejected": ["xhigh"],
+                },
+            }),
+        }, request_log=request_log)
+
+        models, source = sync_models.discover_models(base_url, provider_hint="llamacpp")
+
+        self.assertTrue(source.endswith("/models"))
+        self.assertEqual(models[0]["reasoning_efforts"], [
+            "minimal", "low", "medium", "high", "max",
+        ])
+        props_calls = [
+            path for method, path, _ in request_log
+            if method == "GET" and path.startswith("/props?")
+        ]
+        self.assertEqual(props_calls, [props_path])
+        self.assertFalse(any("/models/load" in path for _, path, _ in request_log))
+
+    def test_unavailable_llamacpp_props_uses_agent_default_without_autoload(self):
+        request_log = []
+        model_id = "unloaded/model:Q4_K_M"
+        props_path = "/props?model=unloaded%2Fmodel%3AQ4_K_M&autoload=false"
+        base_url = self.serve({
+            "/models": (200, {"data": [{"id": model_id, "status": "unloaded"}]}),
+            props_path: (404, {"error": "model is not loaded"}),
+        }, request_log=request_log)
+
+        models, _ = sync_models.discover_models(base_url, provider_hint="llamacpp")
+
+        self.assertEqual(
+            models[0]["reasoning_fallback"],
+            "llama.cpp /props unavailable with autoload disabled",
+        )
+        props_calls = [
+            path for method, path, _ in request_log
+            if method == "GET" and path.startswith("/props?")
+        ]
+        self.assertEqual(props_calls, [props_path])
+        self.assertFalse(any("/models/load" in path for _, path, _ in request_log))
+
+    def test_custom_models_endpoint_does_not_probe_llamacpp_props(self):
+        request_log = []
+        base_url = self.serve({
+            "/models": (200, {"data": [{"id": "custom-model"}]}),
+        }, request_log=request_log)
+
+        models, _ = sync_models.discover_models(base_url, provider_hint="custom-api")
+
+        self.assertEqual(models[0]["id"], "custom-model")
+        self.assertFalse(any(path.startswith("/props?") for _, path, _ in request_log))
+
+    def test_reasoning_fallback_uses_agent_defaults_and_reports_in_list_and_sync(self):
+        with TemporaryDirectory() as directory:
+            config_path = Path(directory) / "opencode.json"
+            original = {
+                "provider": {
+                    "192.0.2.10-lmstudio": {
+                        "name": "192.0.2.10 Lmstudio",
+                        "options": {"baseURL": "http://192.0.2.10:1234/v1"},
+                        "models": {
+                            "model": {
+                                "name": "Model",
+                                "reasoning": True,
+                                "variants": {"high": {"reasoningEffort": "high"}},
+                            },
+                        },
+                    },
+                },
+            }
+            config_path.write_text(json.dumps(original), encoding="utf-8")
+            pi_path = Path(directory) / "models.json"
+            pi_path.write_text(json.dumps({
+                "providers": {
+                    "lmstudio": {
+                        "models": [{
+                            "id": "model",
+                            "name": "Model",
+                            "reasoning": True,
+                            "thinkingLevelMap": {"high": "high"},
+                        }],
+                    },
+                },
+            }), encoding="utf-8")
+            discovered = [{
+                "id": "model",
+                "reasoning": True,
+                "reasoning_fallback": "LM Studio did not report reasoning options",
+            }]
+            output = io.StringIO()
+            with (
+                patch.object(sync_models, "find_config", return_value=config_path),
+                patch.object(sync_models, "discover_models", return_value=(
+                    discovered, "http://192.0.2.10:1234/api/v1/models",
+                )),
+                patch.object(sync_models, "PI_CONFIG", pi_path),
+                redirect_stdout(output),
+                patch.object(
+                    sync_models.sys,
+                    "argv",
+                    ["sync_ollama_models.py", "--endpoint", "lmstudio=http://192.0.2.10:1234", "--list"],
+                ),
+            ):
+                sync_models.main()
+                self.assertEqual(json.loads(config_path.read_text(encoding="utf-8")), original)
+                sync_models.sys.argv = [
+                    "sync_ollama_models.py",
+                    "--endpoint",
+                    "lmstudio=http://192.0.2.10:1234",
+                ]
+                sync_models.main()
+
+            self.assertIn("reasoning fallback", output.getvalue().lower())
+            self.assertIn("OpenCode defaults", output.getvalue())
+            updated = json.loads(config_path.read_text(encoding="utf-8"))
+            opencode_model = updated["provider"]["192.0.2.10-lmstudio"]["models"]["model"]
+            self.assertNotIn("variants", opencode_model)
+            self.assertTrue(opencode_model["reasoning"])
+            pi_updated = json.loads(pi_path.read_text(encoding="utf-8"))
+            pi_model = pi_updated["providers"]["lmstudio"]["models"][0]
+            self.assertNotIn("thinkingLevelMap", pi_model)
+            self.assertTrue(pi_model["reasoning"])
+
     def test_sync_writes_splash_model_capabilities(self):
         with TemporaryDirectory() as directory:
             config_path = Path(directory) / "opencode.json"
@@ -591,6 +852,60 @@ class GlobalSyncModelsTests(unittest.TestCase):
             self.assertEqual(pi_model["input"], ["text"])
             self.assertEqual(pi_model["contextWindow"], 204800)
             self.assertEqual(pi_model["maxTokens"], 32768)
+
+    def test_sync_writes_exact_lm_studio_reasoning_options_to_both_clients(self):
+        with TemporaryDirectory() as directory:
+            config_path = Path(directory) / "opencode.json"
+            config_path.write_text(json.dumps({"provider": {}}), encoding="utf-8")
+            pi_path = Path(directory) / "models.json"
+            pi_path.write_text(json.dumps({"providers": {}}), encoding="utf-8")
+            discovered = [{
+                "id": "openai/gpt-oss-20b",
+                "reasoning": True,
+                "reasoning_efforts": ["on", "low", "medium", "high"],
+                "reasoning_off": True,
+                "reasoning_off_value": "off",
+            }]
+            with (
+                patch.object(sync_models, "find_config", return_value=config_path),
+                patch.object(
+                    sync_models,
+                    "discover_models",
+                    return_value=(discovered, "http://192.0.2.10:1234/api/v1/models"),
+                ),
+                patch.object(sync_models, "PI_CONFIG", pi_path),
+                patch.object(
+                    sync_models.sys,
+                    "argv",
+                    ["sync_ollama_models.py", "--endpoint", "lmstudio=http://192.0.2.10:1234"],
+                ),
+            ):
+                sync_models.main()
+
+            updated = json.loads(config_path.read_text(encoding="utf-8"))
+            opencode_model = updated["provider"]["192.0.2.10-lmstudio"]["models"]["openai/gpt-oss-20b"]
+            self.assertEqual(
+                opencode_model["variants"],
+                {
+                    "off": {"reasoningEffort": "off"},
+                    "on": {"reasoningEffort": "on"},
+                    "low": {"reasoningEffort": "low"},
+                    "medium": {"reasoningEffort": "medium"},
+                    "high": {"reasoningEffort": "high"},
+                },
+            )
+            pi_updated = json.loads(pi_path.read_text(encoding="utf-8"))
+            pi_model = pi_updated["providers"]["lmstudio"]["models"][0]
+            self.assertEqual(
+                pi_model["thinkingLevelMap"],
+                {
+                    "off": "off",
+                    "on": "on",
+                    "low": "low",
+                    "medium": "medium",
+                    "high": "high",
+                },
+            )
 
     def test_sync_updates_splash_reasoning_variants_dynamically(self):
         with TemporaryDirectory() as directory:
