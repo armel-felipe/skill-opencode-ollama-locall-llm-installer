@@ -538,6 +538,51 @@ def canonicalize_opencode_providers(providers: dict) -> list[str]:
     return removed
 
 
+def _endpoint_identity(base_url: str) -> tuple[str, int] | None:
+    """Return the host and explicit/default port for duplicate detection."""
+    if not isinstance(base_url, str):
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(base_url.strip())
+        host = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        return None
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"} or not host:
+        return None
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    return host.lower(), port
+
+
+def canonical_pi_provider_name(name: str, base_url: str) -> str:
+    """Use the strict host-service key when the endpoint is a supported service."""
+    canonical = canonical_provider_identity(base_url)
+    return canonical[0] if canonical is not None else name
+
+
+def remove_pi_provider_aliases(
+    providers: dict, base_url: str, provider_name: str
+) -> list[str]:
+    """Drop stale aliases in pi-agent that point to the same local endpoint."""
+    if not isinstance(providers, dict):
+        return []
+    if canonical_provider_identity(base_url) is None:
+        return []
+    target = _endpoint_identity(base_url)
+    if target is None:
+        return []
+    removed = []
+    for key, provider in list(providers.items()):
+        if key == provider_name or not isinstance(provider, dict):
+            continue
+        if _endpoint_identity(provider.get("baseUrl")) == target:
+            del providers[key]
+            removed.append(key)
+    return removed
+
+
 def canonicalize_config_file(config_path: Path, dry_run: bool = False) -> list[str]:
     """Remove noncanonical supported local providers, optionally without writing."""
     config = json.loads(strip_jsonc_comments(config_path.read_text(encoding="utf-8")))
@@ -1115,7 +1160,16 @@ def main() -> None:
             pi_config = json.loads(PI_CONFIG.read_text(encoding="utf-8"))
             pi_providers = pi_config.setdefault("providers", {})
             for name, (base_url, models) in discovered.items():
-                provider = pi_providers.setdefault(name, {})
+                provider_name = canonical_pi_provider_name(name, base_url)
+                removed_aliases = remove_pi_provider_aliases(
+                    pi_providers, base_url, provider_name
+                )
+                if removed_aliases:
+                    print(
+                        "removed noncanonical pi-agent provider(s): "
+                        + ", ".join(removed_aliases)
+                    )
+                provider = pi_providers.setdefault(provider_name, {})
                 provider.setdefault("api", "openai-completions")
                 provider.setdefault("apiKey", os.environ.get("LOCAL_LLM_API_KEY", "local"))
                 root = base_url.rstrip("/")

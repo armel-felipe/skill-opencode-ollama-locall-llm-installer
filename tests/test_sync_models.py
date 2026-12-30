@@ -823,7 +823,7 @@ class GlobalSyncModelsTests(unittest.TestCase):
             self.assertNotIn("variants", opencode_model)
             self.assertTrue(opencode_model["reasoning"])
             pi_updated = json.loads(pi_path.read_text(encoding="utf-8"))
-            pi_model = pi_updated["providers"]["lmstudio"]["models"][0]
+            pi_model = pi_updated["providers"]["192.0.2.10-lmstudio"]["models"][0]
             self.assertNotIn("thinkingLevelMap", pi_model)
             self.assertTrue(pi_model["reasoning"])
 
@@ -869,7 +869,7 @@ class GlobalSyncModelsTests(unittest.TestCase):
             self.assertNotIn("medium", model["variants"])
 
             pi_updated = json.loads(pi_path.read_text(encoding="utf-8"))
-            pi_model = pi_updated["providers"]["splash"]["models"][0]
+            pi_model = pi_updated["providers"]["192.0.2.10-splash"]["models"][0]
             self.assertEqual(pi_model["id"], "splash_model")
             self.assertTrue(pi_model["reasoning"])
             self.assertEqual(pi_model["input"], ["text"])
@@ -918,7 +918,7 @@ class GlobalSyncModelsTests(unittest.TestCase):
                 },
             )
             pi_updated = json.loads(pi_path.read_text(encoding="utf-8"))
-            pi_model = pi_updated["providers"]["lmstudio"]["models"][0]
+            pi_model = pi_updated["providers"]["192.0.2.10-lmstudio"]["models"][0]
             self.assertEqual(
                 pi_model["thinkingLevelMap"],
                 {
@@ -929,6 +929,60 @@ class GlobalSyncModelsTests(unittest.TestCase):
                     "high": "high",
                 },
             )
+
+    def test_sync_uses_canonical_pi_key_and_removes_same_endpoint_aliases(self):
+        with TemporaryDirectory() as directory:
+            config_path = Path(directory) / "opencode.json"
+            config_path.write_text(json.dumps({"provider": {}}), encoding="utf-8")
+            pi_path = Path(directory) / "models.json"
+            pi_path.write_text(json.dumps({"providers": {
+                "lmstudio": {
+                    "baseUrl": "http://192.0.2.10:1234/v1",
+                    "models": [{"id": "stale"}, {"id": "model"}],
+                },
+                "mac-lmstudio": {
+                    "baseUrl": "http://192.0.2.10:1234",
+                    "models": [{"id": "old-alias-model"}],
+                },
+                "other-lmstudio": {
+                    "baseUrl": "http://198.51.100.20:1234/v1",
+                    "models": [{"id": "other-model"}],
+                },
+            }}), encoding="utf-8")
+            discovered = [{
+                "id": "model",
+                "reasoning": True,
+                "reasoning_efforts": ["on"],
+                "reasoning_off": True,
+                "reasoning_off_value": "off",
+            }]
+            output = io.StringIO()
+            with (
+                patch.object(sync_models, "find_config", return_value=config_path),
+                patch.object(
+                    sync_models,
+                    "discover_models",
+                    return_value=(discovered, "http://192.0.2.10:1234/api/v1/models"),
+                ),
+                patch.object(sync_models, "PI_CONFIG", pi_path),
+                redirect_stdout(output),
+                patch.object(
+                    sync_models.sys,
+                    "argv",
+                    ["sync_ollama_models.py", "--endpoint", "lmstudio=http://192.0.2.10:1234"],
+                ),
+            ):
+                sync_models.main()
+
+            pi_updated = json.loads(pi_path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                set(pi_updated["providers"]),
+                {"192.0.2.10-lmstudio", "other-lmstudio"},
+            )
+            pi_model = pi_updated["providers"]["192.0.2.10-lmstudio"]["models"][0]
+            self.assertEqual(pi_model["id"], "model")
+            self.assertEqual(pi_model["thinkingLevelMap"], {"off": "off", "on": "on"})
+            self.assertIn("removed noncanonical pi-agent provider", output.getvalue())
 
     def test_sync_updates_splash_reasoning_variants_dynamically(self):
         with TemporaryDirectory() as directory:

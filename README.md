@@ -189,7 +189,7 @@ options from the engine's native API:
 
 | Engine | Metadata request | Fields used |
 | --- | --- | --- |
-| LM Studio | `GET /api/v1/models` | `reasoning.allowed_options` (and `reasoning.default`, when present) |
+| LM Studio | `GET /api/v1/models` | `capabilities.reasoning.allowed_options` (or legacy top-level `reasoning.allowed_options`, and `reasoning.default`, when present) |
 | Ollama | `POST /api/show` once per model | `capabilities` and `thinking.values` (and `thinking.default`, when present) |
 | llama.cpp | `GET /props?model=<url-encoded-id>&autoload=false` once per model | `chat_template_caps.reasoning_effort_levels` |
 | Splash | `GET /v1/models` | `reasoning.efforts` and `reasoning.off` |
@@ -213,8 +213,10 @@ fallback warning. If the model-list endpoint itself is unavailable or invalid,
 the sync preserves that provider's existing models and metadata.
 
 The sync command also updates matching providers in `~/.pi/agent/models.json`
-when that file exists. Offline canonicalization is scoped to OpenCode and never
-modifies pi-agent.
+when that file exists. For supported local services, normal sync writes the
+canonical `<host>-<service>` provider key in pi-agent and removes stale pi
+aliases that point to the same host:port. Offline canonicalization is scoped to
+OpenCode and never modifies pi-agent.
 
 ## Config scope and safety
 
