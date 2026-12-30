@@ -137,7 +137,10 @@ provider key remains `<host>-splash`; the sync writes the model IDs that
 `/v1/models` reports.
 
 On each sync, reported reasoning options are written to OpenCode variants and
-Pi's `thinkingLevelMap` using the engine's actual values. If a valid model
+Pi's `thinkingLevelMap` using the engine's actual values. For Qwen4 35B A3B full
+LM Studio models, imported GGUFs that only report a boolean `off`/`on` toggle
+are normalized to the model card's `off`, `low`, `high`, `xhigh` levels with
+default `high`; MTP/draft artifacts are excluded. If a valid model
 snapshot contains no reasoning levels for a model, the sync removes explicit
 per-effort maps (`variants` and `thinkingLevelMap`) so each client can use its
 own defaults; an explicit reasoning-support boolean from the engine is

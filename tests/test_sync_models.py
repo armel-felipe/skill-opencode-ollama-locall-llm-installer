@@ -600,6 +600,54 @@ class GlobalSyncModelsTests(unittest.TestCase):
         self.assertEqual(model["reasoning_off_value"], "off")
         self.assertEqual(model["reasoning_default"], "high")
 
+    def test_qwen4_lm_studio_full_models_use_documented_reasoning_levels(self):
+        gguf = sync_models._normalize_model({
+            "key": "unsloth/qwen4-35b-a3b-gguf/qwen4-35b-a3b-ud-q4_k_m-00001-of-00002.gguf",
+            "display_name": "Qwen4 35B A3B UD",
+            "format": "gguf",
+            "capabilities": {
+                "vision": True,
+                "reasoning": {
+                    "allowed_options": ["off", "on"],
+                    "default": "on",
+                },
+            },
+        })
+        mlx = sync_models._normalize_model({
+            "key": "qwen/qwen4-35b-a3b",
+            "display_name": "Qwen4 35B A3B",
+            "format": "mlx",
+            "capabilities": {
+                "vision": True,
+                "reasoning": {
+                    "allowed_options": ["off", "low", "high", "xhigh", "on"],
+                    "default": "high",
+                },
+            },
+        })
+        mtp = sync_models._normalize_model({
+            "key": "qwen4-35b-a3b@q4_k",
+            "display_name": "Mtp Qwen4 35B A3B",
+            "format": "gguf",
+            "capabilities": {
+                "vision": True,
+                "reasoning": {
+                    "allowed_options": ["off", "on"],
+                    "default": "on",
+                },
+            },
+        })
+
+        for model in (gguf, mlx):
+            self.assertEqual(model["reasoning_efforts"], ["low", "high", "xhigh"])
+            self.assertTrue(model["reasoning_off"])
+            self.assertEqual(model["reasoning_off_value"], "off")
+            self.assertEqual(model["reasoning_default"], "high")
+            self.assertEqual(model["reasoning_source"], "Qwen4 model card override")
+        self.assertEqual(mtp["reasoning_efforts"], ["on"])
+        self.assertTrue(mtp["reasoning_off"])
+        self.assertNotIn("reasoning_source", mtp)
+
     def test_empty_lm_studio_reasoning_options_use_defaults_with_warning(self):
         base_url = self.serve({
             "/api/v1/models": (200, {"models": [{

@@ -29,6 +29,18 @@ LOCAL_SERVICES_BY_PORT = {
     LLAMA_CPP_PORT: ("llamacpp", "Llamacpp"),
     SPLASH_PORT: ("splash", "Splash"),
 }
+# LM Studio can collapse an imported GGUF model's reasoning settings to a
+# boolean off/on toggle even when the model card defines effort levels. These
+# overrides restore documented levels for matching LM Studio artifacts only.
+LM_STUDIO_REASONING_OVERRIDES = (
+    {
+        "name": "Qwen4 model card",
+        "pattern": re.compile(r"qwen4-35b-a3b", re.IGNORECASE),
+        "exclude": re.compile(r"\bmtp\b", re.IGNORECASE),
+        "allowed_options": ["off", "low", "high", "xhigh"],
+        "default": "high",
+    },
+)
 
 
 def parse_host(value: str) -> str:
@@ -759,7 +771,31 @@ def _normalize_model(row) -> dict | None:
                 thinking.get("default"),
             )
         )
+    _apply_lm_studio_reasoning_override(row, entry)
     return entry
+
+
+def _apply_lm_studio_reasoning_override(row: dict, entry: dict) -> None:
+    if row.get("format") not in {"gguf", "mlx"}:
+        return
+    text = " ".join(
+        str(row.get(field) or "")
+        for field in ("key", "id", "display_name", "architecture")
+    )
+    for override in LM_STUDIO_REASONING_OVERRIDES:
+        if not override["pattern"].search(text):
+            continue
+        exclude = override.get("exclude")
+        if exclude is not None and exclude.search(text):
+            continue
+        normalized = _normalize_reasoning_options(
+            override["allowed_options"], override.get("default")
+        )
+        if not normalized:
+            continue
+        entry.update(normalized)
+        entry["reasoning_source"] = f"{override['name']} override"
+        return
 
 
 def _copy_reasoning_metadata(target: dict, source: dict, source_name: str) -> bool:

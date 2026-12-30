@@ -198,7 +198,10 @@ These requests inspect metadata only: the script does not load or generate with
 models. In particular, llama.cpp requests always set `autoload=false`.
 
 Reported values are written to OpenCode's `variants` and Pi's
-`thinkingLevelMap` using the engine's actual option names. For Ollama models
+`thinkingLevelMap` using the engine's actual option names. For Qwen4 35B A3B
+full LM Studio models, imported GGUFs that only report a boolean `off`/`on`
+toggle are normalized to the model card's `off`, `low`, `high`, `xhigh` levels
+with default `high`; MTP/draft artifacts are excluded. For Ollama models
 that expose only a boolean thinking switch, the `true` option is represented as
 `on` and mapped to Ollama's compatible `low` effort; `false` is represented as
 the off choice.
