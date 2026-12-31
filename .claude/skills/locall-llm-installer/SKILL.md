@@ -2,16 +2,16 @@
 name: locall-llm-installer
 description: >-
   Use when the user asks to sync, install, remove, audit, clean, or standardize
-  local model providers in OpenCode or pi-agent; when providers are duplicated
-  under machine aliases; or when an API is unavailable and the existing local
-  provider names need to be checked by host and port.
+  local model providers in OpenCode, pi-agent, or the Codex CLI; when providers
+  are duplicated under machine aliases; or when an API is unavailable and the
+  existing local provider names need to be checked by host and port.
 ---
 
 # locall-llm-installer
 
-Manage local Ollama, LM Studio, llama.cpp, and Splash providers in OpenCode. Use the
-configured `host:port` as the source of truth for local service identity; do not
-guess from provider labels or model IDs.
+Manage local Ollama, LM Studio, llama.cpp, and Splash providers in OpenCode,
+pi-agent, and the Codex CLI. Use the configured `host:port` as the source of
+truth for local service identity; do not guess from provider labels or model IDs.
 
 ## Strict local endpoint naming
 
@@ -165,12 +165,22 @@ canonical `<host>-<service>` provider key in pi-agent and removes stale pi
 aliases that point to the same host:port. Offline canonicalization is scoped to
 OpenCode and never modifies pi-agent.
 
+For each successfully discovered endpoint, normal sync also registers or updates
+a Codex CLI provider in `~/.codex/config.toml` using the endpoint's OpenAI
+Responses-compatible `/v1` URL. It uses a stable `local_<host>_<service>` ID,
+keeps existing Codex model/default settings and unrelated TOML, and updates only
+the provider's endpoint and `wire_api = "responses"` fields. Existing custom
+provider names and authentication settings are preserved. Unavailable endpoints
+are left untouched; no provider is added from a failed discovery. The sync does
+not change Codex's active `model` or `model_provider`.
+
 ## Configuration and install
 
 The script is cross-platform and resolves config paths from `Path.home()`:
 
 - OpenCode: `~/.config/opencode/opencode.json` or `opencode.jsonc`
 - Optional pi-agent sync: `~/.pi/agent/models.json`
+- Codex CLI provider sync: `~/.codex/config.toml`
 
 The config keeps its `.json`/`.jsonc` filename and is written as valid JSON.
 JSONC comments are not preserved by the current serializer.
@@ -181,4 +191,7 @@ Install globally from the repository:
 npx skills add armel-felipe/locall-llm-installer --skill locall-llm-installer --global --yes --agent opencode
 ```
 
-After syncing models, restart OpenCode or run `/models` to reload the picker.
+After syncing models, restart OpenCode or run `/models` to reload its picker.
+In Codex CLI, reopen the session and use `/model` to choose from the configured
+local provider's available models. Codex must be able to use the provider's
+Responses API; model-list discovery alone does not guarantee chat compatibility.

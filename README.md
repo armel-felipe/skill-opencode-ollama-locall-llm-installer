@@ -3,7 +3,8 @@
 OpenCode skill and Python utility for managing local Ollama, LM Studio,
 llama.cpp, and Splash model providers from configured host-and-port endpoints. It
 can clean provider naming without contacting a model API, or discover and sync
-model IDs and capabilities when an API is reachable.
+model IDs and capabilities when an API is reachable. Successful discoveries are
+also registered as Codex CLI providers in `~/.codex/config.toml`.
 
 ## Strict naming by host and port
 
@@ -97,13 +98,21 @@ refreshes capability metadata from the API, removes noncanonical entries for
 supported ports (after a timestamped backup), and leaves canonical model lists
 untouched when an API is unavailable or returns an invalid response. It never
 starts servers, loads models, or pulls models. A successful sync also updates
-matching providers in `~/.pi/agent/models.json` when that file exists.
+matching providers in `~/.pi/agent/models.json` when that file exists and
+registers each discovered endpoint in `~/.codex/config.toml`.
+
+Codex entries use stable `local_<host>_<service>` provider IDs and the endpoint's
+OpenAI Responses-compatible `/v1` URL. Existing default model settings, custom
+provider names, authentication settings, and unrelated TOML are preserved. The
+sync does not change Codex's active `model` or `model_provider`; unavailable
+endpoints are not modified. Codex CLI must support the endpoint's Responses API
+to use its models, so a valid model-list response by itself is not sufficient.
 
 ## How to sync
 
 ### By asking the agent (skill invocation)
 
-In OpenCode (or any agent with this skill installed), mention the skill and ask
+In OpenCode or Codex CLI (with this skill installed), mention the skill and ask
 in plain language. The skill instructs the agent to run the bundled script
 itself in the terminal, so you do not type commands:
 
@@ -113,8 +122,10 @@ itself in the terminal, so you do not type commands:
 
 Other useful requests: "lista os modelos do host `<host>`" (discovery only),
 "atualiza o Splash do host `<host>`", or "limpa os providers fora do padrão".
+You can also ask "atualiza a lista de modelos locais no Codex CLI para o host
+`<host>`". A write sync updates OpenCode, Codex CLI, and pi-agent when present.
 When a live inventory is requested, the agent runs `--list` first and then the
-same host arguments without `--list` to write the config.
+same host arguments without `--list` to write the configs.
 
 ### From the terminal
 
@@ -122,13 +133,14 @@ same host arguments without `--list` to write the config.
 # discovery only: queries APIs, writes nothing
 python3 ~/.agents/skills/locall-llm-installer/scripts/sync_ollama_models.py --host <host> --list
 
-# write sync: updates OpenCode (and pi-agent if present)
+# write sync: updates OpenCode, Codex CLI, and pi-agent if present
 python3 ~/.agents/skills/locall-llm-installer/scripts/sync_ollama_models.py --host <host>
 ```
 
 From a checkout of this repository, use `python3 scripts/sync_ollama_models.py`
 with the same arguments. After a write sync, restart OpenCode or run `/models`
-to reload the picker.
+to reload its picker; reopen Codex CLI and use `/model` to choose a model from
+the configured local provider.
 
 ## Offline cleanup
 
@@ -226,6 +238,10 @@ OpenCode and never modifies pi-agent.
 ## Config scope and safety
 
 - OpenCode config: `~/.config/opencode/opencode.json` or `opencode.jsonc`.
+- Codex CLI config: `~/.codex/config.toml`.
+- Codex provider tables use `model_providers.<provider-id>` with `name`,
+  `base_url`, and `wire_api = "responses"`; existing `model` and
+  `model_provider` defaults are not changed.
 - A backup is created before offline cleanup removes entries.
 - Offline cleanup changes only noncanonical supported local provider entries in
   OpenCode; it does not modify `~/.pi/agent/models.json`.

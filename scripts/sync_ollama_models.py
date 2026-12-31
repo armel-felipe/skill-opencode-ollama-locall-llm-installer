@@ -12,12 +12,14 @@ import subprocess
 import sys
 import urllib.error
 import urllib.parse
+import re
 import urllib.request
 from datetime import datetime
 from pathlib import Path
 
 CONFIG_DIR = Path.home() / ".config" / "opencode"
 PI_CONFIG = Path.home() / ".pi" / "agent" / "models.json"
+CODEX_CONFIG = Path.home() / ".codex" / "config.toml"
 DEFAULT_LM_STUDIO_URL = "http://localhost:1234"
 OLLAMA_PORT = 11434
 LM_STUDIO_PORT = 1234
@@ -559,6 +561,83 @@ def canonical_pi_provider_name(name: str, base_url: str) -> str:
     """Use the strict host-service key when the endpoint is a supported service."""
     canonical = canonical_provider_identity(base_url)
     return canonical[0] if canonical is not None else name
+
+
+def _codex_provider_id(name: str, base_url: str) -> str:
+    """Build a stable, TOML-safe Codex provider id for a local endpoint."""
+    canonical = canonical_provider_identity(base_url)
+    if canonical is not None:
+        identity = canonical[0]
+    else:
+        identity = name
+    slug = re.sub(r"[^A-Za-z0-9_]+", "_", identity).strip("_").lower()
+    return f"local_{slug or 'endpoint'}"
+
+
+def _toml_quote(value: str) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _upsert_codex_provider(text: str, provider_id: str, display_name: str, base_url: str) -> str:
+    """Add or update one Codex provider table without rewriting other TOML."""
+    section = f"[model_providers.{provider_id}]"
+    start_match = re.search(rf"(?m)^[ \t]*{re.escape(section)}[ \t]*(?:#.*)?$", text)
+    values = {
+        "name": _toml_quote(display_name),
+        "base_url": _toml_quote(base_url),
+        "wire_api": '"responses"',
+    }
+    if start_match:
+        start = start_match.end()
+        next_table = re.search(r"(?m)^[ \t]*\[", text[start:])
+        end = start + next_table.start() if next_table else len(text)
+        block = text[start:end]
+        for key, value in values.items():
+            assignment = re.compile(rf"(?m)^[ \t]*{key}[ \t]*=.*$")
+            if assignment.search(block):
+                if key != "name":
+                    block = assignment.sub(f"{key} = {value}", block, count=1)
+            else:
+                block = block.rstrip() + f"\n{key} = {value}\n"
+        return text[:start] + block + text[end:]
+
+    addition = "\n" if text.endswith("\n\n") or not text else ("\n\n" if text.endswith("\n") else "\n\n")
+    addition += section + "\n"
+    addition += f"name = {values['name']}\n"
+    addition += f"base_url = {values['base_url']}\n"
+    addition += f"wire_api = {values['wire_api']}\n"
+    return text + addition
+
+
+def sync_codex_config(config_path: Path, discovered: dict[str, tuple[str, list[dict]]]) -> bool:
+    """Register discovered local OpenAI Responses-compatible endpoints in Codex."""
+    if not discovered:
+        return False
+    try:
+        text = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
+    except OSError as exc:
+        print(f"warning: could not read Codex config {config_path}: {exc}", file=sys.stderr)
+        return False
+
+    updated = text
+    for name, (base_url, _models) in discovered.items():
+        canonical = canonical_provider_identity(base_url)
+        display_name = canonical[1] if canonical else name.replace("-", " ").title()
+        provider_id = _codex_provider_id(name, base_url)
+        root = base_url.rstrip("/")
+        codex_url = root if root.endswith("/v1") else root + "/v1"
+        updated = _upsert_codex_provider(updated, provider_id, display_name, codex_url)
+
+    if updated == text:
+        return True
+    try:
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(updated if updated.endswith("\n") else updated + "\n", encoding="utf-8")
+    except OSError as exc:
+        print(f"warning: could not update Codex config {config_path}: {exc}", file=sys.stderr)
+        return False
+    print(f"updated {config_path}")
+    return True
 
 
 def remove_pi_provider_aliases(
@@ -1177,6 +1256,8 @@ def main() -> None:
 
     config_path.write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"updated {config_path}")
+
+    sync_codex_config(CODEX_CONFIG, discovered)
 
     if PI_CONFIG.exists():
         try:

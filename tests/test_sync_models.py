@@ -17,6 +17,14 @@ spec.loader.exec_module(sync_models)
 
 
 class GlobalSyncModelsTests(unittest.TestCase):
+    def setUp(self):
+        self._codex_temp = TemporaryDirectory()
+        self.addCleanup(self._codex_temp.cleanup)
+        codex_path = Path(self._codex_temp.name) / "config.toml"
+        patcher = patch.object(sync_models, "CODEX_CONFIG", codex_path)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def serve(self, routes, expected_auth=None, request_log=None):
         class Handler(BaseHTTPRequestHandler):
             def respond(self, method, request_body=None):
@@ -1131,6 +1139,73 @@ class GlobalSyncModelsTests(unittest.TestCase):
         for text in (skill_lower, readme_lower):
             self.assertIn("served-model-name", text)
             self.assertIn("splash_model", text)
+
+    def test_codex_sync_adds_all_discovered_local_providers_without_changing_defaults(self):
+        import tomllib
+
+        with TemporaryDirectory() as directory:
+            config_path = Path(directory) / "config.toml"
+            config_path.write_text(
+                'model = "gpt-6.1-sol"\nmodel_provider = "openai"\n\n[features]\nfoo = true\n',
+                encoding="utf-8",
+            )
+            discovered = {
+                "lmstudio": ("http://127.0.0.1:1234", [{"id": "qwen/model"}]),
+                "llamacpp": ("http://127.0.0.1:18080", [{"id": "gguf/model"}]),
+                "splash": ("http://127.0.0.1:4321", [{"id": "splash_model"}]),
+            }
+
+            sync_models.sync_codex_config(config_path, discovered)
+
+            text = config_path.read_text(encoding="utf-8")
+            parsed = tomllib.loads(text)
+            self.assertEqual(parsed["model"], "gpt-6.1-sol")
+            self.assertEqual(parsed["model_provider"], "openai")
+            self.assertTrue(parsed["features"]["foo"])
+            providers = parsed["model_providers"]
+            self.assertEqual(
+                set(providers),
+                {
+                    "local_127_0_0_1_lmstudio",
+                    "local_127_0_0_1_llamacpp",
+                    "local_127_0_0_1_splash",
+                },
+            )
+            self.assertEqual(
+                providers["local_127_0_0_1_lmstudio"]["base_url"],
+                "http://127.0.0.1:1234/v1",
+            )
+            self.assertEqual(providers["local_127_0_0_1_llamacpp"]["wire_api"], "responses")
+            self.assertEqual(providers["local_127_0_0_1_splash"]["base_url"], "http://127.0.0.1:4321/v1")
+
+    def test_codex_sync_is_idempotent_and_preserves_existing_provider_settings(self):
+        import tomllib
+
+        with TemporaryDirectory() as directory:
+            config_path = Path(directory) / "config.toml"
+            config_path.write_text(
+                '[model_providers.local_127_0_0_1_lmstudio]\n'
+                'name = "My LM Studio"\n'
+                'base_url = "http://old:1234/v1"\n'
+                'wire_api = "responses"\n'
+                'env_key = "LOCAL_KEY"\n',
+                encoding="utf-8",
+            )
+            discovered = {
+                "lmstudio": ("http://127.0.0.1:1234", [{"id": "qwen/model"}]),
+            }
+
+            sync_models.sync_codex_config(config_path, discovered)
+
+            text = config_path.read_text(encoding="utf-8")
+            parsed = tomllib.loads(text)
+            provider = parsed["model_providers"]["local_127_0_0_1_lmstudio"]
+            self.assertEqual(provider["name"], "My LM Studio")
+            self.assertEqual(provider["env_key"], "LOCAL_KEY")
+            self.assertEqual(provider["base_url"], "http://127.0.0.1:1234/v1")
+            first_write = text
+            sync_models.sync_codex_config(config_path, discovered)
+            self.assertEqual(config_path.read_text(encoding="utf-8"), first_write)
 
 
 if __name__ == "__main__":
