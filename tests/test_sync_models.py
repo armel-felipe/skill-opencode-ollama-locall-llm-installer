@@ -21,9 +21,35 @@ class GlobalSyncModelsTests(unittest.TestCase):
         self._codex_temp = TemporaryDirectory()
         self.addCleanup(self._codex_temp.cleanup)
         codex_path = Path(self._codex_temp.name) / "config.toml"
+        catalog_path = Path(self._codex_temp.name) / "local-model-catalog.json"
         patcher = patch.object(sync_models, "CODEX_CONFIG", codex_path)
         patcher.start()
         self.addCleanup(patcher.stop)
+        catalog_patcher = patch.object(sync_models, "CODEX_MODEL_CATALOG", catalog_path)
+        catalog_patcher.start()
+        self.addCleanup(catalog_patcher.stop)
+        bundled_patcher = patch.object(
+            sync_models,
+            "get_codex_bundled_model_catalog",
+            return_value={
+                "models": [{
+                    "slug": "codex-base",
+                    "display_name": "Codex Base",
+                    "description": "Bundled baseline",
+                    "default_reasoning_level": "medium",
+                    "supported_reasoning_levels": [
+                        {"effort": "low", "description": "Light"},
+                        {"effort": "medium", "description": "Balanced"},
+                    ],
+                    "shell_type": "unified_exec",
+                    "visibility": "list",
+                    "supported_in_api": True,
+                    "priority": 1,
+                }],
+            },
+        )
+        bundled_patcher.start()
+        self.addCleanup(bundled_patcher.stop)
 
     def serve(self, routes, expected_auth=None, request_log=None):
         class Handler(BaseHTTPRequestHandler):
@@ -1146,7 +1172,8 @@ class GlobalSyncModelsTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             config_path = Path(directory) / "config.toml"
             config_path.write_text(
-                'model = "gpt-6.1-sol"\nmodel_provider = "openai"\n\n[features]\nfoo = true\n',
+                'model = "gpt-6.1-sol"\nmodel_provider = "openai"\n'
+                'model_reasoning_effort = "medium"\n\n[features]\nfoo = true\n',
                 encoding="utf-8",
             )
             discovered = {
@@ -1161,8 +1188,13 @@ class GlobalSyncModelsTests(unittest.TestCase):
             parsed = tomllib.loads(text)
             self.assertEqual(parsed["model"], "gpt-6.1-sol")
             self.assertEqual(parsed["model_provider"], "openai")
+            self.assertEqual(parsed["model_reasoning_effort"], "medium")
             self.assertTrue(parsed["features"]["foo"])
             providers = parsed["model_providers"]
+            self.assertEqual(
+                Path(parsed["model_catalog_json"]),
+                Path(sync_models.CODEX_MODEL_CATALOG),
+            )
             self.assertEqual(
                 set(providers),
                 {
@@ -1177,6 +1209,19 @@ class GlobalSyncModelsTests(unittest.TestCase):
             )
             self.assertEqual(providers["local_127_0_0_1_llamacpp"]["wire_api"], "responses")
             self.assertEqual(providers["local_127_0_0_1_splash"]["base_url"], "http://127.0.0.1:4321/v1")
+            catalog = json.loads(Path(parsed["model_catalog_json"]).read_text(encoding="utf-8"))
+            self.assertEqual(
+                next(row for row in catalog["models"] if row["slug"] == "qwen/model")[
+                    "supported_reasoning_levels"
+                ],
+                [],
+            )
+            catalog_text = Path(parsed["model_catalog_json"]).read_text(encoding="utf-8")
+            sync_models.sync_codex_config(config_path, discovered)
+            self.assertEqual(
+                Path(parsed["model_catalog_json"]).read_text(encoding="utf-8"),
+                catalog_text,
+            )
 
     def test_codex_sync_is_idempotent_and_preserves_existing_provider_settings(self):
         import tomllib
@@ -1206,6 +1251,126 @@ class GlobalSyncModelsTests(unittest.TestCase):
             first_write = text
             sync_models.sync_codex_config(config_path, discovered)
             self.assertEqual(config_path.read_text(encoding="utf-8"), first_write)
+
+    def test_codex_catalog_uses_each_local_models_reported_reasoning_efforts(self):
+        base_catalog = {
+            "models": [
+                {
+                    "slug": "gpt-base",
+                    "display_name": "Bundled model",
+                    "description": "Base entry",
+                    "default_reasoning_level": "medium",
+                    "supported_reasoning_levels": [
+                        {"effort": "low", "description": "Light"},
+                        {"effort": "medium", "description": "Balanced"},
+                    ],
+                    "priority": 1,
+                },
+            ],
+        }
+        discovered = {
+            "lmstudio": (
+                "http://192.0.2.10:1234",
+                [{
+                    "id": "qwen/local",
+                    "display_name": "Qwen Local",
+                    "reasoning": True,
+                    "reasoning_efforts": ["minimal", "high", "xhigh"],
+                    "reasoning_off": True,
+                    "reasoning_off_value": "off",
+                    "reasoning_default": "high",
+                }],
+            ),
+        }
+
+        catalog = sync_models.merge_codex_model_catalog(base_catalog, discovered)
+
+        self.assertEqual(
+            catalog["models"][0],
+            base_catalog["models"][0],
+        )
+        local = next(row for row in catalog["models"] if row["slug"] == "qwen/local")
+        self.assertEqual(local["display_name"], "Qwen Local")
+        self.assertEqual(local["default_reasoning_level"], "high")
+        self.assertEqual(
+            local["supported_reasoning_levels"],
+            [
+                {"effort": "off", "description": "Reasoning disabled"},
+                {"effort": "minimal", "description": "Minimal reasoning effort"},
+                {"effort": "high", "description": "High reasoning effort"},
+                {"effort": "xhigh", "description": "Extra-high reasoning effort"},
+            ],
+        )
+
+    def test_codex_catalog_maps_boolean_thinking_controls_and_empty_reasoning(self):
+        base_catalog = {"models": [{"slug": "gpt-base", "supported_reasoning_levels": []}]}
+        discovered = {
+            "ollama": (
+                "http://192.0.2.10:11434",
+                [
+                    {
+                        "id": "thinker",
+                        "reasoning": True,
+                        "reasoning_on": True,
+                        "reasoning_off": True,
+                        "reasoning_efforts": [],
+                    },
+                    {
+                        "id": "plain",
+                        "reasoning": False,
+                    },
+                ],
+            ),
+        }
+
+        catalog = sync_models.merge_codex_model_catalog(base_catalog, discovered)
+
+        thinker = next(row for row in catalog["models"] if row["slug"] == "thinker")
+        self.assertEqual(
+            thinker["supported_reasoning_levels"],
+            [
+                {"effort": "none", "description": "Reasoning disabled"},
+                {"effort": "low", "description": "Low reasoning effort"},
+            ],
+        )
+        self.assertEqual(thinker["default_reasoning_level"], "none")
+        plain = next(row for row in catalog["models"] if row["slug"] == "plain")
+        self.assertEqual(plain["supported_reasoning_levels"], [])
+        self.assertIsNone(plain["default_reasoning_level"])
+
+    def test_codex_sync_removes_stale_catalog_models_for_valid_empty_snapshot(self):
+        import tomllib
+
+        with TemporaryDirectory() as directory:
+            config_path = Path(directory) / "config.toml"
+            catalog_path = Path(directory) / "model-catalog.json"
+            state_path = Path(directory) / "local-model-catalog-state.json"
+            config_path.write_text(
+                f"model_catalog_json = {json.dumps(str(catalog_path))}\n",
+                encoding="utf-8",
+            )
+            catalog_path.write_text(json.dumps({
+                "models": [
+                    {"slug": "gpt-base", "display_name": "Built in"},
+                    {"slug": "stale/model", "display_name": "Old local model"},
+                ],
+            }), encoding="utf-8")
+            state_path.write_text(json.dumps({
+                "local_127_0_0_1_lmstudio": ["stale/model"],
+                "local_127_0_0_1_splash": ["splash_model"],
+            }), encoding="utf-8")
+            discovered = {
+                "lmstudio": ("http://127.0.0.1:1234", []),
+            }
+
+            sync_models.sync_codex_config(config_path, discovered)
+
+            catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+            self.assertEqual([row["slug"] for row in catalog["models"]], ["gpt-base"])
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(state, {"local_127_0_0_1_splash": ["splash_model"], "local_127_0_0_1_lmstudio": []})
+            parsed_config = tomllib.loads(config_path.read_text(encoding="utf-8"))
+            self.assertEqual(parsed_config["model_catalog_json"], str(catalog_path))
 
 
 if __name__ == "__main__":

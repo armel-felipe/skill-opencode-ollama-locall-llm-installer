@@ -174,6 +174,19 @@ provider names and authentication settings are preserved. Unavailable endpoints
 are left untouched; no provider is added from a failed discovery. The sync does
 not change Codex's active `model` or `model_provider`.
 
+Codex reads per-model reasoning options from its model catalog rather than from
+provider tables. The sync merges discovered local model entries and their exact
+reported reasoning levels into the catalog configured by `model_catalog_json`.
+If Codex has no custom catalog configured, it starts from
+`codex debug models --bundled` and writes `~/.codex/local-model-catalog.json`.
+It updates the `model_catalog_json` path in `~/.codex/config.toml` and tracks
+local model IDs in `~/.codex/local-model-catalog-state.json`, so a successful
+empty model snapshot removes stale entries for that endpoint while an
+unavailable endpoint leaves its prior catalog entries alone. Reasoning defaults
+come from each model's reported default when available; this does not set
+Codex's global `model_reasoning_effort`. Boolean Ollama thinking toggles map to
+`none` and the documented compatible `low` on-level.
+
 ## Configuration and install
 
 The script is cross-platform and resolves config paths from `Path.home()`:
@@ -181,6 +194,9 @@ The script is cross-platform and resolves config paths from `Path.home()`:
 - OpenCode: `~/.config/opencode/opencode.json` or `opencode.jsonc`
 - Optional pi-agent sync: `~/.pi/agent/models.json`
 - Codex CLI provider sync: `~/.codex/config.toml`
+- Codex local model catalog: `~/.codex/local-model-catalog.json` (unless
+  `model_catalog_json` already points to a custom catalog)
+- Codex local catalog state: `~/.codex/local-model-catalog-state.json`
 
 The config keeps its `.json`/`.jsonc` filename and is written as valid JSON.
 JSONC comments are not preserved by the current serializer.
@@ -193,5 +209,6 @@ npx skills add armel-felipe/locall-llm-installer --skill locall-llm-installer --
 
 After syncing models, restart OpenCode or run `/models` to reload its picker.
 In Codex CLI, reopen the session and use `/model` to choose from the configured
-local provider's available models. Codex must be able to use the provider's
-Responses API; model-list discovery alone does not guarantee chat compatibility.
+local provider's available models and each model's reported reasoning efforts.
+Codex must be able to use the provider's Responses API; model-list discovery
+alone does not guarantee chat compatibility.

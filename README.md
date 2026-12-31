@@ -108,6 +108,17 @@ sync does not change Codex's active `model` or `model_provider`; unavailable
 endpoints are not modified. Codex CLI must support the endpoint's Responses API
 to use its models, so a valid model-list response by itself is not sufficient.
 
+Per-model reasoning choices are written to Codex's model catalog. If
+`model_catalog_json` already points to a catalog, the sync updates that file.
+Otherwise it starts with `codex debug models --bundled`, writes
+`~/.codex/local-model-catalog.json`, and points `model_catalog_json` there. Each
+local entry receives the exact reasoning levels and default reported by its
+endpoint. The global `model_reasoning_effort` is left unchanged. A sidecar at
+`~/.codex/local-model-catalog-state.json` tracks model IDs by endpoint so valid
+empty snapshots remove stale entries while unavailable endpoints preserve their
+previous entries. Boolean Ollama thinking controls appear as `none` and
+`low` (the documented compatible on-level).
+
 ## How to sync
 
 ### By asking the agent (skill invocation)
@@ -140,7 +151,7 @@ python3 ~/.agents/skills/locall-llm-installer/scripts/sync_ollama_models.py --ho
 From a checkout of this repository, use `python3 scripts/sync_ollama_models.py`
 with the same arguments. After a write sync, restart OpenCode or run `/models`
 to reload its picker; reopen Codex CLI and use `/model` to choose a model from
-the configured local provider.
+the configured local provider and select its available reasoning effort.
 
 ## Offline cleanup
 
@@ -239,9 +250,12 @@ OpenCode and never modifies pi-agent.
 
 - OpenCode config: `~/.config/opencode/opencode.json` or `opencode.jsonc`.
 - Codex CLI config: `~/.codex/config.toml`.
+- Codex local catalog: `~/.codex/local-model-catalog.json` when no custom
+  `model_catalog_json` path is already configured.
+- Codex catalog state: `~/.codex/local-model-catalog-state.json`.
 - Codex provider tables use `model_providers.<provider-id>` with `name`,
   `base_url`, and `wire_api = "responses"`; existing `model` and
-  `model_provider` defaults are not changed.
+  `model_provider` and global `model_reasoning_effort` defaults are not changed.
 - A backup is created before offline cleanup removes entries.
 - Offline cleanup changes only noncanonical supported local provider entries in
   OpenCode; it does not modify `~/.pi/agent/models.json`.

@@ -20,6 +20,7 @@ from pathlib import Path
 CONFIG_DIR = Path.home() / ".config" / "opencode"
 PI_CONFIG = Path.home() / ".pi" / "agent" / "models.json"
 CODEX_CONFIG = Path.home() / ".codex" / "config.toml"
+CODEX_MODEL_CATALOG = Path.home() / ".codex" / "local-model-catalog.json"
 DEFAULT_LM_STUDIO_URL = "http://localhost:1234"
 OLLAMA_PORT = 11434
 LM_STUDIO_PORT = 1234
@@ -578,6 +579,144 @@ def _toml_quote(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+def get_codex_bundled_model_catalog() -> dict:
+    """Load Codex's bundled model catalog without refreshing network data."""
+    try:
+        result = subprocess.run(
+            ["codex", "debug", "models", "--bundled"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        catalog = json.loads(result.stdout)
+    except (OSError, subprocess.CalledProcessError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"could not read Codex's bundled model catalog: {exc}") from exc
+    if not isinstance(catalog, dict) or not isinstance(catalog.get("models"), list):
+        raise ValueError("Codex bundled model catalog did not contain a models list")
+    return catalog
+
+
+def _codex_effort_presets(model: dict) -> tuple[list[dict], str | None]:
+    """Convert discovered model reasoning metadata to Codex's model-catalog shape."""
+    efforts = model.get("reasoning_efforts")
+    names = []
+    if isinstance(efforts, list):
+        names.extend(
+            item.strip()
+            for item in efforts
+            if isinstance(item, str) and item.strip()
+        )
+    if model.get("reasoning_off") and names:
+        off_value = model.get("reasoning_off_value", "none")
+        if isinstance(off_value, str) and off_value.strip():
+            names.insert(0, off_value.strip())
+    if not names and model.get("reasoning_on"):
+        if model.get("reasoning_off"):
+            names.append("none")
+        names.append("low")
+    if model.get("reasoning") is False:
+        names = []
+    names = list(dict.fromkeys(names))
+    descriptions = {
+        "none": "Reasoning disabled",
+        "off": "Reasoning disabled",
+        "minimal": "Minimal reasoning effort",
+        "low": "Low reasoning effort",
+        "medium": "Medium reasoning effort",
+        "high": "High reasoning effort",
+        "xhigh": "Extra-high reasoning effort",
+        "max": "Maximum reasoning effort",
+        "ultra": "Ultra reasoning effort",
+        "persistent": "Persistent reasoning effort",
+    }
+    presets = [
+        {
+            "effort": effort,
+            "description": descriptions.get(
+                effort.lower(), "Reported by the local model"
+            ),
+        }
+        for effort in names
+    ]
+    default = model.get("reasoning_default")
+    if isinstance(default, bool):
+        default = "low" if default else "none"
+    if not isinstance(default, str) or default not in names:
+        default = names[0] if names else None
+    return presets, default
+
+
+def merge_codex_model_catalog(
+    base_catalog: dict,
+    discovered: dict[str, tuple[str, list[dict]]],
+) -> dict:
+    """Merge discovered local models into a Codex catalog with model-specific efforts."""
+    catalog = json.loads(json.dumps(base_catalog))
+    rows = catalog.get("models")
+    if not isinstance(rows, list):
+        raise ValueError("Codex model catalog did not contain a models list")
+    template = next((row for row in rows if isinstance(row, dict)), None)
+    if template is None and any(models for _, models in discovered.values()):
+        raise ValueError("Codex model catalog has no model template for local entries")
+
+    by_slug = {
+        row.get("slug"): index
+        for index, row in enumerate(rows)
+        if isinstance(row, dict) and isinstance(row.get("slug"), str)
+    }
+    next_priority = max(
+        (
+            row.get("priority", 0)
+            for row in rows
+            if isinstance(row, dict)
+            and isinstance(row.get("priority", 0), int)
+        ),
+        default=0,
+    ) + 1
+    for provider_name, (_base_url, models) in discovered.items():
+        for model in models:
+            model_id = model["id"]
+            entry = dict(template)
+            entry["slug"] = model_id
+            entry["display_name"] = model.get("display_name") or model_id
+            entry["description"] = f"Local model from {provider_name}"
+            entry["visibility"] = "list"
+            entry["supported_in_api"] = True
+            entry["priority"] = next_priority
+            next_priority += 1
+            presets, default = _codex_effort_presets(model)
+            entry["supported_reasoning_levels"] = presets
+            entry["default_reasoning_level"] = default
+            context = model.get("context")
+            if isinstance(context, int) and not isinstance(context, bool) and context > 0:
+                entry["context_window"] = context
+                entry["max_context_window"] = context
+            inputs = model.get("input_modalities")
+            if isinstance(inputs, list) and inputs:
+                entry["input_modalities"] = inputs
+            if model_id in by_slug:
+                rows[by_slug[model_id]] = entry
+            else:
+                by_slug[model_id] = len(rows)
+                rows.append(entry)
+    return catalog
+
+
+def _upsert_codex_catalog_setting(text: str, catalog_path: Path) -> str:
+    """Set Codex's top-level model catalog path without rewriting other TOML."""
+    setting = f"model_catalog_json = {_toml_quote(str(catalog_path))}"
+    first_table = re.search(r"(?m)^[ \t]*\[", text)
+    root_end = first_table.start() if first_table else len(text)
+    root = text[:root_end]
+    suffix = text[root_end:]
+    assignment = re.compile(r"(?m)^[ \t]*model_catalog_json[ \t]*=.*$")
+    if assignment.search(root):
+        root = assignment.sub(setting, root, count=1)
+    else:
+        root = setting + ("\n" if not root or root.startswith("\n") else "\n" + root)
+    return root + suffix
+
+
 def _upsert_codex_provider(text: str, provider_id: str, display_name: str, base_url: str) -> str:
     """Add or update one Codex provider table without rewriting other TOML."""
     section = f"[model_providers.{provider_id}]"
@@ -610,7 +749,7 @@ def _upsert_codex_provider(text: str, provider_id: str, display_name: str, base_
 
 
 def sync_codex_config(config_path: Path, discovered: dict[str, tuple[str, list[dict]]]) -> bool:
-    """Register discovered local OpenAI Responses-compatible endpoints in Codex."""
+    """Register local providers and their per-model effort choices in Codex."""
     if not discovered:
         return False
     try:
@@ -618,6 +757,36 @@ def sync_codex_config(config_path: Path, discovered: dict[str, tuple[str, list[d
     except OSError as exc:
         print(f"warning: could not read Codex config {config_path}: {exc}", file=sys.stderr)
         return False
+
+    catalog_path = CODEX_MODEL_CATALOG
+    configured_catalog = re.search(
+        r'(?m)^[ \t]*model_catalog_json[ \t]*=[ \t]*("([^"\\]*(?:\\.[^"\\]*)*)")',
+        text,
+    )
+    if configured_catalog:
+        try:
+            catalog_path = Path(json.loads(configured_catalog.group(1))).expanduser()
+        except json.JSONDecodeError:
+            pass
+    use_bundled_catalog = catalog_path == CODEX_MODEL_CATALOG
+    if catalog_path.exists() and not use_bundled_catalog:
+        try:
+            base_catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"warning: could not read Codex model catalog {catalog_path}: {exc}", file=sys.stderr)
+            return False
+    else:
+        try:
+            base_catalog = get_codex_bundled_model_catalog()
+        except (RuntimeError, ValueError) as exc:
+            print(f"warning: {exc}", file=sys.stderr)
+            if catalog_path.exists():
+                try:
+                    base_catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    base_catalog = None
+            else:
+                base_catalog = None
 
     updated = text
     for name, (base_url, _models) in discovered.items():
@@ -627,6 +796,74 @@ def sync_codex_config(config_path: Path, discovered: dict[str, tuple[str, list[d
         root = base_url.rstrip("/")
         codex_url = root if root.endswith("/v1") else root + "/v1"
         updated = _upsert_codex_provider(updated, provider_id, display_name, codex_url)
+
+    if base_catalog is not None:
+        try:
+            state_path = config_path.parent / "local-model-catalog-state.json"
+            try:
+                previous_state = json.loads(state_path.read_text(encoding="utf-8"))
+                if not isinstance(previous_state, dict):
+                    previous_state = {}
+            except FileNotFoundError:
+                previous_state = {}
+            except (OSError, json.JSONDecodeError) as exc:
+                print(
+                    f"warning: could not read Codex local catalog state {state_path}: {exc}",
+                    file=sys.stderr,
+                )
+                previous_state = {}
+
+            refreshed_provider_ids = {
+                _codex_provider_id(name, base_url)
+                for name, (base_url, _models) in discovered.items()
+            }
+            preserved_slugs = {
+                model_id
+                for provider_id, model_ids in previous_state.items()
+                if provider_id not in refreshed_provider_ids
+                and isinstance(model_ids, list)
+                for model_id in model_ids
+                if isinstance(model_id, str)
+            }
+            replaced_slugs = {
+                model_id
+                for provider_id, model_ids in previous_state.items()
+                if provider_id in refreshed_provider_ids
+                and isinstance(model_ids, list)
+                for model_id in model_ids
+                if isinstance(model_id, str) and model_id not in preserved_slugs
+            }
+            if replaced_slugs:
+                base_catalog = dict(base_catalog)
+                base_catalog["models"] = [
+                    row
+                    for row in base_catalog.get("models", [])
+                    if not isinstance(row, dict)
+                    or row.get("slug") not in replaced_slugs
+                ]
+
+            catalog = merge_codex_model_catalog(base_catalog, discovered)
+            catalog_path.parent.mkdir(parents=True, exist_ok=True)
+            catalog_path.write_text(
+                json.dumps(catalog, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            next_state = {
+                provider_id: model_ids
+                for provider_id, model_ids in previous_state.items()
+                if provider_id not in refreshed_provider_ids
+            }
+            next_state.update({
+                _codex_provider_id(name, base_url): [model["id"] for model in models]
+                for name, (base_url, models) in discovered.items()
+            })
+            state_path.write_text(
+                json.dumps(next_state, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            updated = _upsert_codex_catalog_setting(updated, catalog_path)
+        except (OSError, ValueError, TypeError) as exc:
+            print(f"warning: could not update Codex model catalog {catalog_path}: {exc}", file=sys.stderr)
 
     if updated == text:
         return True
